@@ -410,7 +410,7 @@ def submit_jobs(
     cluster,
     debug=False,
     cuda=False,
-    seeds_per_chunk=1,
+    seeds_per_chunk=None,
     extra=(),
     skip_duplicates=False,
 ):
@@ -418,7 +418,8 @@ def submit_jobs(
 
     `seeds` in each job may be either a list of seed ints or a single int N
     (interpreted as range(N)). Each job's seeds are split into chunks of
-    `seeds_per_chunk` seeds; all chunks of a job go out as ONE array (one
+    `seeds_per_chunk` seeds, or into one chunk of all its seeds when
+    `seeds_per_chunk` is None; all chunks of a job go out as ONE array (one
     submission, one name), each chunk becoming one array element that runs
     each of its seeds as its own parallel srun task. `cluster` names the
     settings file in SLURM_CONFIG_DIR. A seed listed twice in one job is
@@ -446,9 +447,10 @@ def submit_jobs(
         *DEFAULT_OVERRIDES,
     ]
 
-    seeds_per_chunk = int(seeds_per_chunk)
-    if seeds_per_chunk < 1:
-        raise ValueError("seeds_per_chunk must be >= 1")
+    if seeds_per_chunk is not None:
+        seeds_per_chunk = int(seeds_per_chunk)
+        if seeds_per_chunk < 1:
+            raise ValueError("seeds_per_chunk must be >= 1")
 
     check_envs(jobs)
 
@@ -539,7 +541,8 @@ def submit_jobs(
                       "already completed, submitting the rest")
 
         planned.update((config_id, seed) for seed in seeds)
-        chunks = [seeds[i:i + seeds_per_chunk] for i in range(0, len(seeds), seeds_per_chunk)]
+        chunk_size = seeds_per_chunk or len(seeds)
+        chunks = [seeds[i:i + chunk_size] for i in range(0, len(seeds), chunk_size)]
         if debug:
             # A debug submission sends only the first chunk
             chunks = chunks[:1]
@@ -698,8 +701,9 @@ if __name__ == "__main__":
     parser.add_argument("--seeds", nargs="+", required=True,
         help="Seeds to run: ints are literal seeds, a-b an inclusive range. "
              "E.g. --seeds 0-9, --seeds 5, --seeds 0-4 7 9.")
-    parser.add_argument("--seeds_per_chunk", type=int, default=1,
-        help="Seeds per array element, run in parallel as separate SLURM tasks.")
+    parser.add_argument("--seeds_per_chunk", type=int, default=None,
+        help="Seeds per array element, run in parallel as separate SLURM tasks. "
+             "Default: all the seeds of a configuration in one element.")
     parser.add_argument("--debug", action="store_true",
         help="If True, it submits only one job.")
     parser.add_argument("--cuda", action="store_true",

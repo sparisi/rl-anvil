@@ -1,94 +1,12 @@
 import numpy as np
+import torch
 from abc import ABC, abstractmethod
 from omegaconf import DictConfig
 import gymnasium
 
 import src.approximator
 import src.parameter
-from src.utils.running_stats import RunningStandardization
-from src.utils.misc import cantor_pairing, random_argmax
-
-def _unpack_batch(batch):
-    obs = batch["obs"]
-    act = batch["act"]
-    rwd = batch["rwd"]
-    next_obs = batch["next_obs"]
-    term = batch["term"]
-    trunc = batch["trunc"]
-    weights = batch.get("weights", 1.0)
-    return obs, act, rwd, next_obs, term, trunc, weights
-
-
-def resmax(x: np.array, eps: float = 1.0, axis: int = -1):
-    x_max = x.max(axis=axis, keepdims=True)
-    denominator = x.shape[axis] + 1.0 / max(eps, 1e-12) * (x_max - x)
-    return (
-        (x / denominator).sum(axis=axis, keepdims=True) + x_max * (1.0 - (1.0 / denominator).sum(axis=axis, keepdims=True))
-    ).squeeze(axis=axis)
-
-def mellowmax(x: np.array, eps: float = 1.0, axis: int = -1):
-    x_eps = x / max(eps, 1e-12)
-    x_eps_max = x_eps.max(axis=axis, keepdims=True)
-    return (
-        np.log(np.exp(x_eps - x_eps_max).sum(axis=axis)) + x_eps_max.squeeze(axis=axis) - np.log(x.shape[axis])
-    ) * eps
-
-
-def is_act_greedy(q: np.array, act: np.array, axis: int, rtol: float = 0.0):
-    """
-    Returns an array of booleans where True denotes if the action is greedy given
-    a Q-function, i.e., if max_a' Q(s, a') == Q(s, a) with some relative tolerance.
-    """
-
-    extra_nd = q.ndim - act.ndim - 1
-    idx = act[(...,) + (None,) * (1 + extra_nd)]
-    chosen_q = np.take_along_axis(q, idx, axis=axis).squeeze(axis=axis)
-    q_max = q.max(axis=axis)
-    return chosen_q >= q_max - np.abs(q_max) * rtol
-
-def td_target(
-    rwd: np.array,
-    term: np.array,
-    trunc: np.array,
-    is_next_act_greedy: np.array,
-    next_value: np.array,
-    gamma: float,
-    lmbda: float,
-):
-    """
-    Compute the TD(λ) n-step target of every step of a batch of sequences and
-    return it, with shape (batch size, sequence length). Vectorized.
-
-    Args:
-        rwd (np.array): r_t,
-        term (np.array): True if s_{t+1} is terminal (no bootstrap from it),
-            False otherwise,
-        trunc (np.array): True if the trace must not continue from step t to
-            step t+1, because the episode was truncated after step t or because
-            the sequence does not continue there. The one-step bootstrap from
-            next_value still applies at t,
-        is_next_act_greedy (np.array): True if a_{t+1} is greedy, False otherwise,
-        next_value (np.array): value of the next state, i.e., max_a Q(s_{t+1}, a),
-        gamma (float): discount factor,
-        lmbda (float): eligibility trace factor,
-    """
-
-    bootstrap_val = next_value * (1.0 - term)
-    lambda_returns = rwd + gamma * bootstrap_val
-    T = rwd.shape[1]  # shape is (batch size, sequence length, ...)
-
-    if lmbda == 0.0 or T == 1:
-        return lambda_returns
-
-    cut = np.logical_or(term, trunc)
-
-    for t in range(T - 2, -1, -1):
-        bellman_error = lambda_returns[:, t + 1] - bootstrap_val[:, t]
-        current_lambda = lmbda * is_next_act_greedy[:, t]  # WATKIN'S CUT
-        factor = gamma * current_lambda
-        lambda_returns[:, t] += (1.0 - cut[:, t]) * factor * bellman_error
-
-    return lambda_returns
+from src.utils.misc import cantor_pairing
 
 
 class Critic(ABC):
@@ -122,90 +40,25 @@ class Critic(ABC):
     def post_step(self, *args, **kwargs):
         pass
 
-    def reset_episode(self, obs, rng_generator=None, *args, **kwargs):
-        pass
-
-    def train(self):
-        pass
-
-    def eval(self):
+    def reset_episode(self, obs, rng_generator=None):
         pass
 
 
-class QCritic(Critic):
+class NetworkCritic(Critic):
     """
-    Generic class for Q-function critics.
-    """
-
-    def __init__(
-        self,
-        gamma: float,
-        lmbda: float,
-        lr: DictConfig,
-        clip_reward: bool,
-        batch_size: int,
-        sequence_length: int,
-        **kwargs,
-    ):
-        """
-        Args:
-            gamma (float): discount factor,
-            lmbda (float): eligibility trace factor,
-            lr (DictConfig): configuration to initialize the learning rate,
-            clip_reward (bool): if True, rewards are clipped in [-1, 1],
-            batch_size (int): number of samples per mini-batch,
-            sequence_length (int): number of consecutive steps per sample (for n-step / TD(λ) updates),
-        """
-
-        self.gamma = gamma
-        self.lmbda = lmbda
-        self.lr = getattr(src.parameter, lr.id)(**lr)
-        self.q = None  # Q-function
-        self.q_target = None  # for computing Q(next_state) in the TD target
-        self.clip_reward = clip_reward
-        self.batch_size = batch_size
-        self.sequence_length = sequence_length
-
-    def __call__(self, obs, act=None, target=False, **kwargs):
-        if target:
-            return self.q_target(obs, act)
-        return self.q(obs, act)
-
-    def reset(self, seed=None):
-        self.lr.reset()
-        self.q.reset(seed=seed)
-        self.q_target.reset(seed=seed)
-
-    def post_step(self, *args, **kwargs):
-        self.lr.step()
-
-    def copy_from(self, source):
-        self.gamma = source.gamma
-        self.lmbda = source.lmbda
-        self.clip_reward = source.clip_reward
-        self.batch_size = source.batch_size
-        self.sequence_length = source.sequence_length
-        self.lr.copy_from(source.lr)
-        self.q.copy_from(source.q)
-        self.q_target.copy_from(source.q_target)
-
-    def rng_generator(self, seed=None):
-        return np.random.default_rng(seed=seed)
-
-
-class QNetwork(QCritic):
-    """
-    Instance of QCritic that uses neural network Q-functions.
+    Generic class for critics with a neural network and a target network.
+    It defines basic hyperparameters (learning rate, Polyak coefficient, ...)
+    and functions (copy of the target network, ...).
     It also keeps visit counts that are updated by the data collection procedure.
     """
 
     def __init__(
         self,
         obs_space: gymnasium.spaces.Box,
-        act_space: gymnasium.spaces.Discrete,
+        act_space: gymnasium.spaces.Space,
+        lr: DictConfig,
         target_copy_frequency: int,
         tau: float,
-        normalize_observation: bool,
         approximator: DictConfig,
         seed: int = None,
         **kwargs,
@@ -213,165 +66,129 @@ class QNetwork(QCritic):
         """
         Args:
             obs_space (gymnasium.spaces.Box): observation space,
-            act_space (gymnasium.spaces.Discrete): action space,
+            act_space (gymnasium.spaces.Space): action space, Discrete or Box,
+            lr (DictConfig): configuration to initialize the learning rate,
             target_copy_frequency (int): after how many updates the target
-                network is updated (hard or Polyak copy of Q-network),
+                network is updated (hard or Polyak copy of the network),
             tau (float): Polyak averaging coefficient,
-            normalize_observation (bool): if True, observations are normalized using their
-                running mean and standard deviation,
-            approximator (DictConfig): configuration to initialize the Q-network,
-            seed (int): seed to initialize the network for reproducibility,
+            approximator (DictConfig): configuration to initialize the networks,
+            seed (int): seed to initialize the networks for reproducibility,
         """
 
-        QCritic.__init__(self, **kwargs)
-        self.n_actions = act_space.n
-        self.q = getattr(src.approximator, approximator.id)(
-            obs_space.shape, act_space.n, **approximator, seed=seed,
+        self.lr = getattr(src.parameter, lr.id)(**lr)
+        self.obs_shape = obs_space.shape
+        self.act_space = act_space
+        self.n_actions = getattr(act_space, "n", None)  # None for continuous actions
+
+        # Subclasses set `n_outputs`, the number of outputs of the networks, and
+        # optionally `input_shape`, the shape of their input (the shape of the
+        # observations by default), before calling `NetworkCritic.__init__`.
+        input_shape = getattr(self, "input_shape", obs_space.shape)
+        self.net = getattr(src.approximator, approximator.id)(
+            input_shape,
+            self.n_outputs,
+            **approximator,
+            seed=seed,
         )
-        self.q_target = getattr(src.approximator, approximator.id)(
-            obs_space.shape, act_space.n, **approximator, seed=seed,
+        self.net_target = getattr(src.approximator, approximator.id)(
+            input_shape,
+            self.n_outputs,
+            **approximator,
+            seed=seed,
         )
-        # The target network runs in the same mode of the main network.
-        # This lets dropout (if any) be active, as in DroQ (Hiraoka et al., 2021).
+
         self.target_copy_frequency = target_copy_frequency
         self.target_copy_counter = 0
         self.tau = tau
         self.n_updates = 0
-        self.running_obs = RunningStandardization(obs_space.shape)
-        self.normalize_observation = normalize_observation
         self.visit_count = None  # Will be set in the experiment
-        QNetwork.reset(self, seed=seed)
+        NetworkCritic.reset(self, seed=seed)
 
     def __call__(self, obs, act=None, target=False, **kwargs):
         if target:
-            return self.q_target(self._normalize_obs(obs), act)
-        return self.q(self._normalize_obs(obs), act)
+            return self.net_target(obs, act)
+        return self.net(obs, act)
 
-    def _normalize_obs(self, obs):
-        if self.normalize_observation:
-            return self.running_obs.normalize(obs)
-        else:
-            return obs
+    def update(self, obs, target, act=None, weights=1.0, **kwargs):
+        """
+        Take one step on the network toward `target`, for the outputs of the
+        actions `act` or for all outputs if `act` is None, and return a
+        dictionary of statistics. `target` is a function that takes the critic
+        and returns the array of targets. The loss in the statistics has the
+        shape of the array.
+        """
 
-    def post_step(self, obs, act, *args, **kwargs):
-        QCritic.post_step(self, obs, act, *args, **kwargs)
-        self.running_obs.update(obs)
-
-    def reset(self, seed=None):
-        QCritic.reset(self, seed=seed)
-        self.target_copy_counter = 0
-        self.running_obs.reset()
-
-    def update(self, replay_memory, rng_generator=None, **kwargs):
         self.n_updates += 1
-        self.train()
 
-        if rng_generator is None:
-            rng_generator = self.rng_generator()
+        target = target(self)
+        target_shape = np.shape(target)
+        weights = np.broadcast_to(weights, target_shape)
 
-        batch = replay_memory.get(
-            batch_size=self.batch_size,
-            sequence_length=self.sequence_length,
-            rng_generator=rng_generator,
-            priority_key="td_err",
-        )
-        obs, act, rwd, next_obs, term, trunc, weights = _unpack_batch(batch)
-
-        obs = self._normalize_obs(obs)
-        next_obs = self._normalize_obs(next_obs)
-
-        B, T = rwd.shape
-
-        if self.clip_reward:
-            rwd = np.clip(rwd, -1.0, 1.0)
-
-        # Double DQN
-        q_next = self.q(next_obs, with_gradient=False)
-        next_a_max = random_argmax(
-            q_next,
-            rng_generator=rng_generator,
-            axis=-1,
-        )
-        target_q_next = np.take_along_axis(
-            self.q_target(next_obs, with_gradient=False),
-            next_a_max[..., None],
-            axis=-1,
-        ).squeeze(-1)
-
-        is_next_act_greedy = None
-        if self.lmbda > 0.0 and T > 1:  # compute mask to cut eligibility traces
-            is_next_act_greedy = is_act_greedy(
-                q_next[:, :-1],
-                act[:, 1:],
-                axis=-1,
-            )  # use the main Q, not the target Q
-            trace_cut_frac = (1.0 - is_next_act_greedy).mean()
+        obs = np.reshape(obs, (-1, *self.obs_shape))
+        n = obs.shape[0]
+        if act is None:
+            target = np.reshape(target, (n, -1))
+            weights = self.lr.value * np.reshape(weights, (n, -1))
         else:
-            trace_cut_frac = np.nan
-
-        target = td_target(
-            rwd,
-            term,
-            trunc,
-            is_next_act_greedy,
-            target_q_next,
-            self.gamma,
-            self.lmbda,
+            act = np.reshape(act, n)
+            target = np.reshape(target, n)
+            weights = self.lr.value * np.reshape(weights, n)
+        loss, gradient_norm, value = self.net.update(
+            obs,
+            act,
+            target=target,
+            weights=weights,
         )
-        stepsize = self.lr.value * weights
-        loss, gradient_norm, q = self.q.update(
-            obs, act, target=target, stepsize=stepsize, rng_generator=rng_generator,
-        )
-
-        # Update priorities in PER (will skip if no PER).
-        # The priority_key is the same one used to sample the batch above.
-        # The new priority value is the critic loss.
-        replay_memory.post_sampling(batch["idx"], loss, batch["priority_key"])
 
         return {
-            "loss": loss,
-            "grad_norm": gradient_norm,
-            "q_mean": q.mean(),
-            "trace_cut_frac": trace_cut_frac,
+            "value_loss": np.reshape(loss, target_shape),
+            "value_grad_norm": gradient_norm,
+            "value_mean": value.mean(),
         }
+
+    def post_step(self, *args, **kwargs):
+        self.lr.step()
+
+    def reset(self, seed=None):
+        self.lr.reset()
+        self.net.reset(seed=seed)
+        self.net_target.reset(seed=seed)
+        self.target_copy_counter = 0
 
     def post_update(self):
         if self.n_updates > 0:
             self.target_copy_counter += 1
             if self.target_copy_counter % self.target_copy_frequency == 0:
                 self.target_copy_counter = 0
-                self.q_target.copy_from(self.q, self.tau)
-
-    def train(self):
-        self.q.train()
-        self.q_target.train()
-
-    def eval(self):
-        self.q.eval()
-        self.q_target.eval()
+                self.net_target.copy_from(self.net, self.tau)
 
     def copy_from(self, source):
-        QCritic.copy_from(self, source)
         self.target_copy_frequency = source.target_copy_frequency
         self.target_copy_counter = source.target_copy_counter
         self.tau = source.tau
         self.n_updates = source.n_updates
-        self.running_obs.copy_from(source.running_obs)
+        self.lr.copy_from(source.lr)
+        self.net.copy_from(source.net)
+        self.net_target.copy_from(source.net_target)
+
+    def rng_generator(self, seed=None):
+        return np.random.default_rng(seed=seed)
 
 
-class QEnsemble(Critic):
+class Ensemble(Critic):
     """
     Ensemble of Q-critics. Each member has its own target network, i.e.,
 
         Q_1  Q_2  ...  Q_K
         ↓    ↓         ↓
-        Qt_1 Qt_2 ...  Qt_K
+        Q‾_1 Q‾_2 ...  Q‾_K
 
-    Each Qt_k is updated from its main Q_k.
-    Each call to update() trains one member Q_i, chosen at random, on its own
-    mini-batch. Its TD target is computed with its own target network, i.e.,
+    Q‾_k denotes the target network of Q_k, and is updated from it.
+    Each call to update() trains one member Q_i, chosen at random. The target
+    function passed to update() is evaluated with the member's own networks,
+    i.e.,
 
-        Q_i(s_t, a_t) target: r + γ Qt_i(s_{t+1}, argmax_a Q_i(s_{t+1}, a)) with i random
+        Q_i(s_t, a_t) target: r + γ · Q‾_i(s_{t+1}, argmax_a Q_i(s_{t+1}, a)) with i random
 
     Members never bootstrap from each other's target networks, so each one
     remains an independent estimate and the spread of the ensemble measures
@@ -383,6 +200,7 @@ class QEnsemble(Critic):
     - min: Q(s, a) = min_k Q_k(s, a)
     - max: Q(s, a) = max_k Q_k(s, a)
     - mean: Q(s, a) = mean Q_k(s, a)
+    - ucb: Q(s, a) = mean_k Q_k(s, a) + kappa · std_k Q_k(s, a)
     - random: Q(s, a) = Q_k(s, a) with k random
     - episodic: Q(s, a) = Q_k(s, a) with k drawn by reset_episode at the start
       of the episode (store in self.episode_critic_idx), one per environment
@@ -396,14 +214,31 @@ class QEnsemble(Critic):
         n_critics: int,
         critics_id: str,
         aggregation: str = "min",
+        kappa: float = 0.0,
+        update_all: bool = False,
         seed: int = None,
         **kwargs,
     ):
+        """
+        Args:
+            n_critics (int): number of members,
+            critics_id (str): class of the members,
+            aggregation (str): how the values of the members are aggregated,
+            kappa (float): weight of the standard deviation of the members
+                under the ucb aggregation,
+            update_all (bool): if True, each call to update() trains every
+                member on the batch, with its own networks. If False, it
+                trains one member chosen at random,
+            seed (int): seed of the members,
+        """
+
+        self.update_all = update_all
         self.n_critics = n_critics
         assert (
-            aggregation in ("min", "max", "mean", "random", "episodic")
-        ), f"aggregation must be either min, max, mean, random, or episodic (got {aggregation})"
+            aggregation in ("min", "max", "mean", "ucb", "random", "episodic")
+        ), f"aggregation must be either min, max, mean, ucb, random, or episodic (got {aggregation})"
         self.aggregation = aggregation
+        self.kappa = kappa
         self.obs_shape = obs_space.shape
         self.episode_critic_idx = None
         self.n_updates = 0  # Calls to update(), whatever members each call trains
@@ -420,9 +255,9 @@ class QEnsemble(Critic):
 
     def __getattr__(self, name):
         # Proxy attribute lookups to the first critic so that callers can
-        # access e.g. self.n_actions, self.gamma, self.visit_count transparently.
+        # access e.g. self.n_actions, self.visit_count transparently.
         #
-        # __getattr__ is only called when normal lookup fails, so QEnsemble's
+        # __getattr__ is only called when normal lookup fails, so Ensemble's
         # own attributes (critics, n_critics) are never intercepted.
         #
         # Use object.__getattribute__ to access critics: if critics is not yet
@@ -454,25 +289,47 @@ class QEnsemble(Critic):
                     )
                 return values[idx, np.arange(len(idx))]
 
-        values = np.stack([c(*args, **kwargs) for c in self.critics], axis=0)
+        values = torch.stack([torch.as_tensor(c(*args, **kwargs)) for c in self.critics])
         if self.aggregation == "min":
-            return values.min(axis=0)
+            values = values.min(dim=0).values
         elif self.aggregation == "max":
-            return values.max(axis=0)
+            values = values.max(dim=0).values
         elif self.aggregation == "mean":
-            return values.mean(axis=0)
+            values = values.mean(dim=0)
+        elif self.aggregation == "ucb":
+            values = values.mean(dim=0) + self.kappa * values.std(dim=0, correction=0)
+        return values if kwargs.get("with_gradient", False) else values.numpy()
 
-    def update(self, replay_memory, rng_generator=None, **kwargs):
+    def update(self, obs, *args, rng_generator=None, **kwargs):
+        """
+        Update one member chosen at random, or every member with `update_all`,
+        and return the statistics of the update (averaged over the members
+        with `update_all`), with the standard deviation of the members' values
+        on `obs` ("q_std") and the range of their mean over the outputs
+        ("q_range"), both averaged over the batch.
+        """
+
         if rng_generator is None:
             rng_generator = self.rng_generator()
         self.n_updates += 1
 
-        # Update one random critic, with its own target network.
+        # Each member is updated with its own target network.
         # Sharing target networks between members (e.g., randomly shuffling
         # targets or using the min-value of all targets) would pull them toward
         # the same function and shrink the spread of the ensemble.
-        i = rng_generator.integers(self.n_critics)
-        return self.critics[i].update(replay_memory, rng_generator=rng_generator, **kwargs)
+        if self.update_all:
+            member_stats = [c.update(obs, *args, **kwargs) for c in self.critics]
+            stats = {k: np.mean([s[k] for s in member_stats], axis=0) for k in member_stats[0]}
+        else:
+            i = rng_generator.integers(self.n_critics)
+            stats = self.critics[i].update(obs, *args, **kwargs)
+
+        values = np.stack([c(obs) for c in self.critics], axis=0)
+        mean = values.mean(axis=0)
+        return stats | {
+            "q_std": values.std(axis=0).mean(),
+            "q_range": (mean.max(axis=-1) - mean.min(axis=-1)).mean(),
+        }
 
     def post_update(self):
         for c in self.critics:
@@ -502,164 +359,139 @@ class QEnsemble(Critic):
     def copy_from(self, source):
         self.n_critics = source.n_critics
         self.n_updates = source.n_updates
+        self.kappa = source.kappa
+        self.update_all = source.update_all
         for c, sc in zip(self.critics, source.critics):
             c.copy_from(sc)
 
     def rng_generator(self, seed=None):
         return np.random.default_rng(seed=seed)
 
-    def train(self):
-        for c in self.critics:
-            c.train()
 
-    def eval(self):
-        for c in self.critics:
-            c.eval()
-
-
-class SUNRISE(QEnsemble):
+class PessimisticEnsemble(Ensemble):
     """
-    SUNRISE (Lee et al., ICML 2021): ensemble DQN with three additions
-    on top of QEnsemble.
-
-    - UCB acting: return `mean(Q) + kappa * std(Q)` across ensemble members
-      (kappa=0 recovers plain mean-Q greedy behavior).
-    - Weighted Bellman backup: pool one batch across all members; each member
-      bootstraps from its own target network (double DQN: next action from
-      Q_i, its value from Qt_i).
-    - Bootstrap masks + uncertainty-weighted loss: each member sees each
-      transition with probability `mask_p` (Bernoulli), and every sample is
-      re-weighted by `sigmoid(-temperature * std(max Q_target)) + 0.5`, so
-      transitions on which the target networks disagree get down-weighted.
+    Ensemble of Q-critics trained toward one shared target. Calls return the
+    element-wise minimum of the members' values. The target function passed to
+    update() is evaluated once with the ensemble, so every value of the target
+    networks it reads is min_k Q‾_k (‾ stands for "target"), as in clipped
+    double Q-learning (Fujimoto et al., 2018) and Maxmin Q-learning (Lan et al., 2020).
+    Every call to update() trains every member toward the resulting targets.
     """
 
-    def __init__(
-        self,
-        *args,
-        kappa: DictConfig,
-        temperature: DictConfig,
-        mask_p: float,
-        **kwargs,
-    ):
+    def __init__(self, obs_space, act_space, n_critics, critics_id, seed=None, **kwargs):
         """
-        Args:
-            kappa (DictConfig): schedule for the UCB coefficient in acting
-                (λ in SUNRISE Eq. 7),
-            temperature (DictConfig): schedule for the sigmoid temperature in
-                the uncertainty-weighted loss (T in SUNRISE Eq. 6),
-            mask_p (float): probability that a transition is included in
-                each member's update (Bernoulli bootstrap mask).
+        Build the ensemble with the "min" aggregation and `update_all`. Passing
+        `aggregation` or `update_all` raises a TypeError.
         """
 
-        super().__init__(*args, **kwargs)
-        self.kappa = getattr(src.parameter, kappa.id)(**kappa)
-        self.temperature = getattr(src.parameter, temperature.id)(**temperature)
-        self.mask_p = mask_p
+        Ensemble.__init__(
+            self,
+            obs_space,
+            act_space,
+            n_critics,
+            critics_id,
+            aggregation="min",
+            update_all=True,
+            seed=seed,
+            **kwargs,
+        )
 
-    def __call__(self, *args, **kwargs):
-        values = np.stack([c(*args, **kwargs) for c in self.critics], axis=0)
-        return values.mean(axis=0) + self.kappa.value * values.std(axis=0)
-
-    def update(self, replay_memory, rng_generator=None, **kwargs):
-        if rng_generator is None:
-            rng_generator = self.rng_generator()
+    def update(self, obs, target, **kwargs):
+        """
+        Evaluate the target function `target` with the ensemble, then update
+        every member toward the resulting array and return the statistics of
+        the update averaged over the members.
+        """
 
         self.n_updates += 1
-        c0 = self.critics[0]
-        self.train()
+        values = target(self)
+        member_stats = [c.update(obs, lambda critic: values, **kwargs) for c in self.critics]
+        return {k: np.mean([s[k] for s in member_stats], axis=0) for k in member_stats[0]}
 
-        batch = replay_memory.get(
-            batch_size=c0.batch_size,
-            sequence_length=c0.sequence_length,
-            rng_generator=rng_generator,
-            priority_key="td_err",
+
+class QNetwork(NetworkCritic):
+    """
+    Instance of NetworkCritic that uses neural network Q-functions.
+    With discrete actions, the network has one output per action. With a box
+    of continuous actions, the network has one output Q(s, a) on the
+    concatenation of the flat observation and the action, and calls and
+    updates must pass the actions.
+    """
+
+    def __init__(self, obs_space: gymnasium.spaces.Box, act_space: gymnasium.spaces.Space, **kwargs):
+        self.continuous = isinstance(act_space, gymnasium.spaces.Box)
+        if self.continuous:
+            if len(obs_space.shape) != 1:
+                raise ValueError(f"Continuous actions need flat observations, got shape {obs_space.shape}")
+            self.n_outputs = 1
+            self.input_shape = (obs_space.shape[0] + act_space.shape[0],)
+        else:
+            self.n_outputs = act_space.n
+        NetworkCritic.__init__(self, obs_space, act_space, **kwargs)
+
+    def _inputs(self, obs, act):
+        """
+        Return the tensor concatenating the observations and the actions, with
+        their leading dimensions broadcast. The actions may be a tensor with
+        gradient.
+        """
+
+        obs = torch.as_tensor(obs, dtype=torch.float, device=self.net.device)
+        act = torch.as_tensor(act, dtype=torch.float, device=self.net.device)
+        batch_shape = torch.broadcast_shapes(obs.shape[:-1], act.shape[:-1])
+        return torch.cat([obs.expand(*batch_shape, -1), act.expand(*batch_shape, -1)], dim=-1)
+
+    def __call__(self, obs, act=None, target=False, with_gradient=False, **kwargs):
+        """
+        Return the values of the observations, or of the actions `act`. With
+        continuous actions, `act` is required, and with `with_gradient` the
+        values are a tensor differentiable in the parameters of the network
+        and in the actions.
+        """
+
+        if not self.continuous:
+            return NetworkCritic.__call__(self, obs, act, target=target)
+        if act is None:
+            raise ValueError("A Q-network over continuous actions needs the actions.")
+        net = self.net_target if target else self.net
+        return net(self._inputs(obs, act), with_gradient=with_gradient)[..., 0]
+
+    def update(self, obs, target, act=None, weights=1.0, **kwargs):
+        """
+        Take one step on the network toward `target` and return a dictionary
+        of statistics, as NetworkCritic.update. With continuous actions,
+        `act` is required.
+        """
+
+        if not self.continuous:
+            return NetworkCritic.update(self, obs, target, act=act, weights=weights, **kwargs)
+
+        self.n_updates += 1
+
+        target = target(self)
+        target_shape = np.shape(target)
+        weights = np.broadcast_to(weights, target_shape)
+
+        x = self._inputs(obs, act).reshape(-1, self.input_shape[0])
+        n = x.shape[0]
+        loss, gradient_norm, value = self.net.update(
+            x,
+            target=np.reshape(target, (n, 1)),
+            weights=self.lr.value * np.reshape(weights, (n, 1)),
         )
-        obs, act, rwd, next_obs, term, trunc, weights = _unpack_batch(batch)
-
-        obs = c0._normalize_obs(obs)
-        next_obs = c0._normalize_obs(next_obs)
-
-        if c0.clip_reward:
-            rwd = np.clip(rwd, -1.0, 1.0)
-
-        B, T = rwd.shape
-        n = self.n_critics
-
-        # (n_critics, B, T, n_actions) target-net evaluations at next_obs
-        q_target_next = np.stack(
-            [c.q_target(next_obs, with_gradient=False) for c in self.critics], axis=0
-        )
-
-        # Uncertainty weight from ensemble disagreement on max Q(next)
-        # (SUNRISE Eq. 6/9): sigmoid(-T * std) + 0.5
-        q_target_next_max_std = q_target_next.max(-1).std(0)  # (B, T)
-        u_weights = 1.0 / (1.0 + np.exp(self.temperature.value * q_target_next_max_std)) + 0.5
-
-        # Bootstrap mask, shape (n_critics, B, T)
-        critic_mask = (rng_generator.random((n, B, T)) < self.mask_p).astype(np.float32)
-
-        base_stepsize = weights * u_weights  # (B, T)
-
-        losses, grad_norms, q_means, trace_cut_fracs = [], [], [], []
-        for i, c in enumerate(self.critics):
-            c.n_updates += 1
-
-            # Weighted Bellman backup with the member's own networks (SUNRISE Eq. 9):
-            # double DQN, with the next action from Q_i and its value from Qt_i.
-            q_next = c.q(next_obs, with_gradient=False)
-            next_a_max = random_argmax(q_next, rng_generator=rng_generator, axis=-1)
-            target_q_next = np.take_along_axis(
-                q_target_next[i], next_a_max[..., None], axis=-1,
-            ).squeeze(-1)  # (B, T)
-
-            is_next_act_greedy = None
-            if c.lmbda > 0.0 and T > 1:
-                is_next_act_greedy = is_act_greedy(
-                    q_next[:, :-1], act[:, 1:], axis=-1,
-                )  # use the main Q, not the target Q
-                trace_cut_fracs.append((1.0 - is_next_act_greedy).mean())
-
-            target = td_target(
-                rwd,
-                term,
-                trunc,
-                is_next_act_greedy,
-                target_q_next,
-                c.gamma,
-                c.lmbda,
-            )
-
-            stepsize = c.lr.value * base_stepsize * critic_mask[i]
-            loss, grad_norm, q = c.q.update(
-                obs, act, target=target, stepsize=stepsize, rng_generator=rng_generator,
-            )
-            losses.append(loss)
-            grad_norms.append(grad_norm)
-            q_means.append(q.mean())
-
-        mean_loss = np.mean(losses, axis=0)
-        replay_memory.post_sampling(batch["idx"], mean_loss, batch["priority_key"])
 
         return {
-            "loss": mean_loss,
-            "grad_norm": np.mean(grad_norms),
-            "q_mean": np.mean(q_means),
-            "q_std_next": q_target_next_max_std.mean(),
-            "trace_cut_frac": np.mean(trace_cut_fracs) if trace_cut_fracs else np.nan,
+            "value_loss": np.reshape(loss, target_shape),
+            "value_grad_norm": gradient_norm,
+            "value_mean": value.mean(),
         }
 
-    def post_step(self, *args, **kwargs):
-        super().post_step(*args, **kwargs)
-        self.kappa.step()
-        self.temperature.step()
 
-    def reset(self, seed=None):
-        super().reset(seed=seed)
-        self.kappa.reset()
-        self.temperature.reset()
+class VNetwork(NetworkCritic):
+    """
+    Instance of NetworkCritic that uses neural network V-functions.
+    """
 
-    def copy_from(self, source):
-        super().copy_from(source)
-        self.kappa.copy_from(source.kappa)
-        self.temperature.copy_from(source.temperature)
-        self.mask_p = source.mask_p
+    def __init__(self, *args, **kwargs):
+        self.n_outputs = 1
+        NetworkCritic.__init__(self, *args, **kwargs)

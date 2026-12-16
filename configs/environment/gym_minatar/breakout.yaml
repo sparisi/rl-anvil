@@ -13,8 +13,9 @@ experiment:
   testing_episodes: 10
 
 agent:
-  critic:
+  algorithm:
     gamma: 0.999
+  critic:
     approximator:
       device: cpu
       hidden_size: 128

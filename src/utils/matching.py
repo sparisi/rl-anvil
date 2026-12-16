@@ -14,7 +14,7 @@ value that merely reads like one ("none") stays a value.
 EQUALITY. Two config values are the same when `value_str` renders them the same.
 That is the only equality in this module: the same rule decides whether a run
 matches a config YAML, whether a row belongs in a cell, and what a curve is
-labeled. A second pairwise comparison would eventually disagree with it.
+labelled. A second pairwise comparison would eventually disagree with it.
 
 Config groups are read by composing each of their YAMLs with Hydra (see
 `load_config_group`), so a `defaults:` chain means what it means to Hydra.
@@ -148,11 +148,15 @@ def load_config_group(config_dir: str) -> dict:
 
     A YAML is composed from an empty primary config as `+<group>=<name>`, after
     `+<group>=<option>` for every group its `defaults:` list overrides
-    (`override /agent: svf`), so the override has a group to replace. A key
-    holding the value it has in the option configs/default.yaml selects for an
-    overridden group is dropped, as the keys of configs/default.yaml are: what is
-    kept is what the YAML and its options change. A key the YAML itself sets to
-    that same value is dropped with them.
+    (`override /<group>: <option>`), so the override has a group to replace. A
+    key holding the value it has in the option configs/default.yaml selects for
+    an overridden group is dropped, as the keys of configs/default.yaml are: what
+    is kept is what the YAML and its options change. A key the YAML itself sets
+    to that same value is dropped with them.
+
+    A YAML of the group that another YAML of the group includes in its
+    `defaults:` list is not a configuration of its own and is left out. A key
+    holding the value it has in an included YAML is dropped, as above.
 
     The keys that do not define a configuration are dropped, as they are from a
     run's cfg.yaml: a YAML declaring one would be compared against a run that
@@ -165,13 +169,21 @@ def load_config_group(config_dir: str) -> dict:
             f"{config_dir} is not under {CONFIG_DIR}, so Hydra cannot compose "
             f"its files."
         ) from None
+    paths = list(Path(config_dir).rglob("*.yaml"))
+    included = {
+        (p.parent / f"{option}.yaml").resolve()
+        for p in paths
+        for option in included_configs(p)
+    }
     names = [
         p.relative_to(config_dir).with_suffix("").as_posix()
-        for p in Path(config_dir).rglob("*.yaml")
+        for p in paths
+        if p.resolve() not in included
     ]
     configs = {}
     for name in names:
-        overridden = overridden_groups(Path(config_dir) / f"{name}.yaml")
+        path = Path(config_dir) / f"{name}.yaml"
+        overridden = overridden_groups(path)
         flat = flatten_cfg(
             OmegaConf.to_container(
                 compose_cfg(
@@ -187,8 +199,35 @@ def load_config_group(config_dir: str) -> dict:
         for g, _option in overridden:
             base = default_group_config(g)
             flat = {k: v for k, v in flat.items() if k not in base or base[k] != v}
+        for option in included_configs(path):
+            base = group_option_config(group.as_posix(), (Path(name).parent / option).as_posix())
+            flat = {k: v for k, v in flat.items() if k not in base or base[k] != v}
         configs[name] = compared_keys(flat, DROPPED_CFG_KEYS)
     return configs
+
+
+def included_configs(path) -> list:
+    """Return the configs of the same group that the YAML `path` includes in its
+    `defaults:` list, by their path relative to its directory."""
+
+    return [
+        entry
+        for entry in (load_yaml(str(path)) or {}).get("defaults") or []
+        if isinstance(entry, str) and entry != "_self_"
+    ]
+
+
+@lru_cache(maxsize=None)
+def group_option_config(group: str, option: str) -> dict:
+    """Return the flat config of the option `option` of the Hydra group `group`,
+    composed on its own. The result is cached."""
+
+    return flatten_cfg(
+        OmegaConf.to_container(
+            compose_cfg((f"+{group}={option}",), config_name=None),
+            resolve=False,
+        )
+    )
 
 
 def overridden_groups(path) -> list:
@@ -353,7 +392,7 @@ def assign_configs(
             for stem in over_stem.unique()
         }
 
-    # Labeling a row only depends on the columns some config declares, on its
+    # Labelling a row only depends on the columns some config declares, on its
     # nullness for them and on which keys it skips, so rows agreeing on those get
     # the same label: build a signature from them, label one row per distinct
     # signature, map the rest. value_str first -- list-valued hyperparameters

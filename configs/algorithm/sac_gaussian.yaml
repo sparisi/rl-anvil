@@ -1,0 +1,15 @@
+# @package _global_
+
+defaults:
+  - sac_softmax
+  - _self_
+
+agent:
+  algorithm:
+    update_actor: reparam_actor
+    alpha: 1.0
+    target_entropy: -1.0
+    alpha_lrate: 0.001
+  actor:
+    distribution:
+      id: Gaussian

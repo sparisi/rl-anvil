@@ -1,6 +1,5 @@
 defaults:
-  - agent: default
-  - algorithm: random
+  - algorithm: dqn_random
   - environment: gym_gridworlds/mini
   - wandb: default
   - hydra: default

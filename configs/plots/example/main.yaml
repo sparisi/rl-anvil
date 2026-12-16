@@ -24,26 +24,26 @@ per_env_plot:
 # but if they are not defined here, the default values will be used.
 configs:
   eps_greedy:  # can be any name
-    - algorithm: eps_greedy
-      agent.actor.eps.init_value: 1.0
-      agent.actor.eps.end_value: 0.0
+    - algorithm: dqn_eps_greedy
+      agent.actor.distribution.eps.init_value: 1.0
+      agent.actor.distribution.eps.end_value: 0.0
       agent.critic.approximator.nonlinearity: SiLU
       plot.label: "ε-greedy (1 → 0)"
-    - algorithm: eps_greedy
-      agent.actor.eps.init_value: 0.5
-      agent.actor.eps.end_value: 0.2
+    - algorithm: dqn_eps_greedy
+      agent.actor.distribution.eps.init_value: 0.5
+      agent.actor.distribution.eps.end_value: 0.2
       agent.critic.approximator.nonlinearity: LeakyReLU
       plot.label: "ε-greedy (0.5 → 0.2)"
   resmax:
-    - algorithm: resmax
+    - algorithm: dqn_resmax
       agent.critic.approximator.hidden_size: 32
       plot.label: "Resmax"
   greedy:
-    - algorithm: greedy
+    - algorithm: dqn_greedy
       plot.label: "Greedy"
       agent.critic.approximator.dropout_p: 0.1
   random:
-    - algorithm: random
+    - algorithm: dqn_random
       plot.label: "Random"
       agent.critic.approximator.dropout_p: 0.0
 

@@ -1,5 +1,7 @@
 import numpy as np
 from abc import ABC, abstractmethod
+from functools import partial
+from omegaconf import DictConfig
 import torch
 from torch import nn
 
@@ -187,7 +189,7 @@ class MSETable(Table):
     and a target (such as the TD target).
     """
 
-    def update(self, *args, target=None, stepsize=1.0, **kwargs):
+    def update(self, *args, target=None, weights=1.0, **kwargs):
         """
         If there is more than one sample for the same input pair, the
         gradient is averaged. For example,
@@ -201,11 +203,11 @@ class MSETable(Table):
         be updated using the average of the gradient of those two samples.
         """
 
-        input = np.stack(args)
+        input = np.stack(args).astype(int)
         prediction = self._table[tuple(input)]
         loss = 0.5 * (target - prediction) ** 2
         gradient = target - prediction
-        gradient *= stepsize
+        gradient *= weights
 
         # accumulate gradients per unique key
         unique_input, inv = np.unique(input, axis=1, return_inverse=True)
@@ -218,7 +220,7 @@ class MSETable(Table):
         avg_gradient = acc / counts
         self._table[tuple(unique_input)] += avg_gradient
 
-        return loss, np.linalg.norm(gradient)
+        return loss, np.linalg.norm(gradient), prediction
 
 
 # ------------------------------------------------------------------------------
@@ -390,14 +392,23 @@ class PassthroughEncoder(nn.Module):
 
 
 # ------------------------------------------------------------------------------
-# ------------------------------ BODY NETWORKS ---------------------------------
+# ------------------------------ MAIN NETWORK ----------------------------------
 # ------------------------------------------------------------------------------
 
-class MSENetwork(FunctionApproximator, nn.Module):
+class DeepNetwork(FunctionApproximator, nn.Module):
     """
-    Its inputs are states and its outputs are Q-values for all actions.
+    Inputs are states. Outputs depend on the actual implementation (Q-values,
+    V-values, outputs of a categorical distribution, ...).
+    Subclasses define `update`, the function defining the step on the loss. The
+    function always returns the loss of every sample, the gradient norm, and the
+    outputs of the network for every sample.
+    The network is in eval mode, except during `update`, which runs the forward
+    pass with gradient and the step in train mode and then returns the network
+    to eval mode.
+    The bias of the output layer of `_action_head` is initialized to
+    `output_bias`.
 
-        >>> q_fun = MSENetwork(
+        >>> q_fun = DeepNetwork(
             state_shape=(9,),
             n_act=4,
             hidden_size=64,
@@ -405,7 +416,6 @@ class MSENetwork(FunctionApproximator, nn.Module):
             nonlinearity="ReLU",
             lrate=0.001,
             optimizer_id="Adam",
-            loss="mse_loss",
             bias=False,
             maxout_layers=4,
             dropout_p=0.1,
@@ -438,13 +448,13 @@ class MSENetwork(FunctionApproximator, nn.Module):
         nonlinearity: str,
         lrate: float,
         optimizer_id: str,
-        loss: str,
         bias: bool,
         maxout_layers: int,
         dropout_p: float,
         max_grad_norm: float = None,
         device: str = "cpu",
         encoder = None,
+        output_bias: float = 0.0,
         seed: int = None,
         **kwargs,
     ):
@@ -453,7 +463,7 @@ class MSENetwork(FunctionApproximator, nn.Module):
 
         self.state_shape = state_shape
         self.n_output = n_act
-        self._loss = getattr(nn.functional, loss)
+        self._output_bias = output_bias
         self._optimizer_id = optimizer_id
         self._lrate = lrate
         self._hidden_size = hidden_size
@@ -494,19 +504,19 @@ class MSENetwork(FunctionApproximator, nn.Module):
         action_dim = len(batch_shapes)
 
         with torch.set_grad_enabled(with_gradient):
-            q = self._forward(
+            out = self._forward(
                 torch.asarray(state, dtype=torch.float, device=self.device),
             ).view(*batch_shapes, self.n_output)
 
         if action is not None:
             action = torch.asarray(action, device=self.device, dtype=torch.long)
-            q = torch.take_along_dim(
-                q,
+            out = torch.take_along_dim(
+                out,
                 action.unsqueeze(action_dim),
                 dim=action_dim,
             ).squeeze(action_dim)
 
-        return q.detach().cpu().numpy() if not with_gradient else q
+        return out.detach().cpu().numpy() if not with_gradient else out
 
     def print_parameters(self):
         for name, param in self.named_parameters():
@@ -514,23 +524,8 @@ class MSENetwork(FunctionApproximator, nn.Module):
                 print(name)
                 print(param.data)
 
-    def update(self, *args, target=None, stepsize=1.0, **kwargs):
-        prediction = self(*args, with_gradient=True)
-        loss = self._loss(
-            torch.asarray(target, device=self.device, dtype=torch.float),
-            prediction,
-            reduction="none",
-        )
-        self._optimizer.zero_grad(set_to_none=True)
-        ((loss * torch.asarray(stepsize, device=self.device)).mean()).backward()
-        if self._max_grad_norm is None:
-            gradient_norm = torch.nn.utils.get_total_norm(
-                [p.grad for p in self.parameters() if p.grad is not None]
-            ).item()
-        else:
-            gradient_norm = torch.nn.utils.clip_grad_norm_(self.parameters(), self._max_grad_norm).item()
-        self._optimizer.step()
-        return loss.detach().cpu().numpy(), gradient_norm, prediction.detach().cpu().numpy()
+    def update(self, *args, **kwargs):
+        pass
 
     def reset(self, seed=None):
         # Currently, PyTorch does not support passing generator to init functions.
@@ -547,6 +542,7 @@ class MSENetwork(FunctionApproximator, nn.Module):
         self._build_body()
         self._build_head()
         self.reset_optimizer()
+        self.eval()
 
     def _build_encoder(self):
         self._encoder_id = None if self._encoder_cfg is None else self._encoder_cfg.get('id')
@@ -569,7 +565,6 @@ class MSENetwork(FunctionApproximator, nn.Module):
         self._state_enc_dim = self._obs_encoder(
             torch.zeros((1,) + tuple(self.state_shape), device=self.device)
         ).shape[-1]
-        self._obs_encoder.train()
 
     def _build_body(self):
         self._body = nn.Sequential(
@@ -596,12 +591,27 @@ class MSENetwork(FunctionApproximator, nn.Module):
             self.NonLinear(),
             self.Linear(self._hidden_size, self.n_output).apply(almost_zero_init),
         ).to(self.device)
+        self._action_head[-1].bias.data.fill_(self._output_bias)
 
     def reset_optimizer(self):
         self._optimizer = getattr(torch.optim, self._optimizer_id)(
             params=self.parameters(),
             lr=self._lrate,
         )
+
+    def _step(self, loss):
+        self._optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        if self._max_grad_norm is None:
+            gradient_norm = torch.nn.utils.get_total_norm(
+                [p.grad for p in self.parameters() if p.grad is not None]
+            ).item()
+        else:
+            gradient_norm = torch.nn.utils.clip_grad_norm_(
+                self.parameters(), self._max_grad_norm,
+            ).item()
+        self._optimizer.step()
+        return gradient_norm
 
     def soft_reset(self, alpha: float, seed: int = None):
         src.utils.torch_nn.soft_reset(self, alpha, seed)
@@ -639,9 +649,49 @@ class MSENetwork(FunctionApproximator, nn.Module):
                         t.copy_(s)
 
 
-class DuelingMSENetwork(MSENetwork):
-    """MSENetwork with separate advantage and state-value heads, combined into Q-values
-    (Wang et al., 2016, https://arxiv.org/abs/1511.06581)."""
+# ------------------------------------------------------------------------------
+# ----------------------------- NETWORK CLASSES --------------------------------
+# ------------------------------------------------------------------------------
+
+class RegressionNetwork(DeepNetwork):
+    """
+    The loss is a regression loss from `torch.nn.functional` between the targets
+    and the predictions, computed per sample, such as `mse_loss` or `huber_loss`.
+    """
+
+    _target_dtype = torch.float
+
+    def __init__(self, *args, loss: DictConfig, **kwargs):
+        """
+        Args:
+            loss (DictConfig): configuration of the loss, where `id` is its name
+                in `torch.nn.functional` and the other keys are its arguments,
+        """
+
+        DeepNetwork.__init__(self, *args, **kwargs)
+        self._loss = partial(
+            getattr(nn.functional, loss.id), **{k: v for k, v in loss.items() if k != "id"}
+        )
+
+    def update(self, *args, target=None, weights=1.0, **kwargs):
+        self.train()
+        prediction = self(*args, with_gradient=True)
+        loss = self._loss(
+            input=prediction,
+            target=torch.asarray(target, device=self.device, dtype=self._target_dtype),
+            reduction="none",
+        )
+        mean_loss = (loss * torch.asarray(weights, device=self.device, dtype=loss.dtype)).mean()
+        gradient_norm = self._step(mean_loss)
+        self.eval()
+        return loss.detach().cpu().numpy(), gradient_norm, prediction.detach().cpu().numpy()
+
+
+class DuelingRegressionNetwork(RegressionNetwork):
+    """
+    RegressionNetwork with separate advantage and state-value heads, combined
+    into Q-values (Wang et al., 2016, https://arxiv.org/abs/1511.06581).
+    """
 
     def _build_head(self):
         super()._build_head()
@@ -678,3 +728,125 @@ class DuelingMSENetwork(MSENetwork):
             ).squeeze(action_dim)
 
         return q.detach().cpu().numpy() if not with_gradient else q
+
+
+class PolicyNetwork(DeepNetwork):
+    """
+    The outputs x(s) of the network are the values of the distribution over
+    actions given at initialization (see src.distributions), and the
+    log-probabilities log π(a|s) are those of the distribution.
+
+    The update loss is the static method of the class named by `loss.id`
+    (given when the network is built), computed per sample from the outputs
+    x(s), the given target a, its log-probability log π(a|s) and the weights w.
+    """
+
+    def __init__(self, *args, loss: DictConfig, distribution, **kwargs):
+        """
+        Args:
+            loss (DictConfig): configuration of the loss, where `id` is the
+                name of a loss method of the class,
+            distribution (Distribution): the distribution parameterized by the
+                outputs,
+        """
+
+        self._loss = getattr(self, loss.id)
+        self._distribution = distribution
+        DeepNetwork.__init__(self, *args, **kwargs)
+
+    @staticmethod
+    def nll_loss(x, act, log_p, w):
+        """
+        Return -w · log π(a|s). The network is updated by weighted
+        maximum-likelihood, i.e., by maximizing the log-probabilities of given
+        targets (e.g., target actions), each weighted by its entry of
+        `weights`. A negative weight lowers the log-probability of its target.
+        """
+
+        return -w * log_p
+
+    @staticmethod
+    def logit_loss(x, act, log_p, w):
+        """
+        Return -w · y, where y = x(s)[a] is the output of the network for the
+        discrete action a.
+        The loss moves only the output of the target action, and does not depend
+        on the distribution. With the softmax distribution, the step of every
+        sample moves only the logit of its target action, along w · ∇x (Garg et
+        al., 2022).
+        """
+
+        return -w * torch.take_along_dim(x, act[..., None], dim=-1).squeeze(-1)
+
+    @staticmethod
+    def log_sigmoid_loss(x, act, log_p, w):
+        """
+        Return -w · log σ(y), where σ is the logistic function and y = x(s)[a] is
+        the output of the network for the discrete action a.
+        The loss moves only the output of the target action, and does not depend
+        on the distribution.
+        """
+
+        return -w * nn.functional.logsigmoid(torch.take_along_dim(x, act[..., None], dim=-1).squeeze(-1))
+
+    @staticmethod
+    def sigmoid_loss(x, act, log_p, w):
+        """
+        Return -w · σ(y), where σ is the logistic function and y = x(s)[a] is the
+        output of the network for the discrete action a.
+        The loss moves only the output of the target action, and does not depend
+        on the distribution.
+        """
+
+        return -w * torch.sigmoid(torch.take_along_dim(x, act[..., None], dim=-1).squeeze(-1))
+
+    @staticmethod
+    def bce_loss(x, act, log_p, w):
+        """
+        Return |w| · BCE(σ(y), 1[w > 0]), where σ is the logistic function and
+        y = x(s)[a] is the output of the network for the discrete action a. It
+        is the binary cross-entropy of σ(y) with the label given by the sign of
+        the weight `w`, weighted by its magnitude. The negative gradient with
+        respect to y has the sign of w: it is |w| · (1 - σ(y)) where w > 0, and
+        -|w| · σ(y) where w < 0. The loss is non-negative, moves only the output
+        of the target action, and does not depend on the distribution.
+        """
+
+        return w.abs() * nn.functional.binary_cross_entropy_with_logits(
+            torch.take_along_dim(x, act[..., None], dim=-1).squeeze(-1),
+            (w > 0.0).to(x.dtype),
+            reduction="none",
+        )
+
+    def update(self, state, target=None, weights=1.0, **kwargs):
+        self.train()
+        outputs = self(state, with_gradient=True)
+        log_p = self._distribution.log_prob(outputs, target, with_gradient=True)
+        weights = torch.asarray(weights, device=self.device, dtype=log_p.dtype).expand_as(log_p)
+        loss = self._loss(outputs, torch.as_tensor(target, device=self.device), log_p, weights)
+        gradient_norm = self._step(loss.mean())
+        self.eval()
+        return loss.detach().cpu().numpy(), gradient_norm, outputs.detach().cpu().numpy()
+
+    def reparam_update(self, state, eps, loss_fn, weights=1.0):
+        """
+        Take one step on the gradient of the mean over the states of
+        w · E_π[loss_fn(a, log π(a|s))], estimated with the reparameterization
+        trick (Kingma and Welling, 2014): the actions are computed by the
+        `rsample` method of the distribution from the outputs x(s) and the
+        noise `eps`, so that a and log π(a|s) are differentiable in the
+        parameters of the network. w are the weights of the states, and
+        `loss_fn` maps the tensors of the actions and of their
+        log-probabilities to a tensor of losses, differentiable in both.
+        Return the loss of every state and the gradient norm.
+        """
+
+        self.train()
+        outputs = self(state, with_gradient=True)
+        act = self._distribution.rsample(outputs, eps)
+        log_p = self._distribution.log_prob(outputs, act, with_gradient=True)
+        weights = torch.asarray(weights, device=self.device, dtype=log_p.dtype).expand_as(log_p)
+        loss = weights * loss_fn(act, log_p)
+        gradient_norm = self._step(loss.mean())
+        self.eval()
+        return loss.detach().cpu().numpy(), gradient_norm

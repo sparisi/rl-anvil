@@ -13,6 +13,7 @@ from src.wrappers import gym_wrappers
 from src.experiment import Experiment
 import src.actor
 import src.critic
+import src.algorithm
 import src.replay_memory
 
 
@@ -75,6 +76,7 @@ def _run(cfg: DictConfig) -> None:
         **cfg.agent.actor,
         seed=cfg.experiment.rng_seed,
     )
+    algorithm = getattr(src.algorithm, cfg.agent.algorithm.id)(actor, critic, **cfg.agent.algorithm)
 
     # Init W&B
     wandb.init(
@@ -92,6 +94,7 @@ def _run(cfg: DictConfig) -> None:
         env_test,
         actor,
         critic,
+        algorithm,
         **cfg.experiment,
         **cfg.results,
         **cfg.meta,

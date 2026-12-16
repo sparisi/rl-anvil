@@ -13,8 +13,9 @@ experiment:
   testing_episodes: 50
 
 agent:
-  critic:
+  algorithm:
     normalize_observation: True
+  critic:
     approximator:
       encoder:
         passthrough: [6, 7]  # last two obs are binary (leg contacts)

@@ -6,5 +6,5 @@ environment:
 experiment:
   warm_up: 10_000
   cool_down: 10_000
-  training_steps: 100_000
+  training_steps: 200_000
   testing_episodes: 50

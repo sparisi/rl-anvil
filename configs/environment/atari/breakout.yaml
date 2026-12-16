@@ -21,8 +21,9 @@ experiment:
   testing_episodes: 10
 
 agent:
-  critic:
+  algorithm:
     batch_size: 512
+  critic:
     approximator:
       device: cpu
       hidden_size: 512

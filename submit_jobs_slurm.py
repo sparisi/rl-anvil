@@ -187,8 +187,8 @@ Note:
     tuples, one per run. `hp_overrides` holds every Hydra override of the run,
     `environment` and `algorithm` included. For example:
         [
-            ({'environment': 'gymnasium/lunar_lander', 'algorithm': 'eps_greedy', 'agent.critic.approximator.encoder.grid_id': 'FuzzyTileActivation'}, [0, 1, 2]),
-            ({'environment': 'gymnasium/lunar_lander', 'algorithm': 'eps_greedy', 'agent.critic.approximator.encoder.grid_id': 'GaussianActivation'}, [0, 1, 2]),
+            ({'environment': 'gymnasium/lunar_lander', 'algorithm': 'dqn_eps_greedy', 'agent.critic.approximator.encoder.grid_id': 'FuzzyTileActivation'}, [0, 1, 2]),
+            ({'environment': 'gymnasium/lunar_lander', 'algorithm': 'dqn_eps_greedy', 'agent.critic.approximator.encoder.grid_id': 'GaussianActivation'}, [0, 1, 2]),
         ]
 
     This function is used as public entry point for other tools (e.g.,
@@ -264,20 +264,23 @@ DEFAULT_OVERRIDES = [
 # this budget, not the sum over its seeds, because the seeds run concurrently as
 # tasks.
 TIMEOUTS_ENV = {
-    "gymnasium/lunar_lander": 280,
-    "gymnasium/cart_pole": 200,
-    "gymnasium/pendulum_discrete": 120,
-    "gymnasium/acrobot": 200,
-    "gymnasium/mountain_car": 200,
+    "gymnasium/lunar_lander": 180,
+    "gymnasium/cart_pole": 70,
+    "gymnasium/pendulum_discrete": 20,
+    "gymnasium/acrobot": 90,
+    "gymnasium/mountain_car": 170,
     "gym_gridworlds/four_rooms": 60,
     "gym_gridworlds/large": 30,
     "gym_gridworlds/travel_field_small": 90,
+    "gymnasium/lunar_lander_continuous": 150,
+    "mujoco/reacher": 105,
+    "mujoco/half_cheetah": 270,
 }
 
 # Use this to customize timeouts: {algorithm: factor} applied to TIMEOUTS_ENV.
 # Algorithms not listed here use a factor of 1.
 TIMEOUTS_ADJUST_ALGO = {
-    "random": 0.8,
+    "dqn_random": 0.8,
 }
 
 # Memory: `mem_mb = BASE_MEM_MB + PER_SEED_MEM_MB[env] * len(seeds_in_chunk)`.
@@ -310,6 +313,9 @@ PER_SEED_MEM_MB = {
     "gym_gridworlds/four_rooms": 600,
     "gym_gridworlds/large": 300,
     "gym_gridworlds/travel_field_small": 900,
+    "gymnasium/lunar_lander_continuous": 1000,
+    "mujoco/reacher": 1200,
+    "mujoco/half_cheetah": 1500,
 }
 
 

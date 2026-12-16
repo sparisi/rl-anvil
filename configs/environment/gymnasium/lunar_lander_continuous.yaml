@@ -1,0 +1,19 @@
+# @package _global_
+
+environment:
+  id: LunarLander-v3
+  continuous: True
+  wrappers:
+    - id: src.wrappers.gym_wrappers.TanhSquashAction
+
+experiment:
+  warm_up: 10_000
+  cool_down: 10_000
+  training_steps: 300_000
+  testing_episodes: 50
+
+agent:
+  critic:
+    approximator:
+      encoder:
+        passthrough: [6, 7]

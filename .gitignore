@@ -20,6 +20,7 @@ data*/
 debug*/
 multirun/
 build/
+reports/
 .venv/
 .idea
 .claude

@@ -14,6 +14,7 @@ import wandb
 from src.utils.pbar import MultiProgressBar
 from src.actor import Actor
 from src.critic import Critic
+from src.algorithm import Algorithm
 import src.replay_memory
 from src.utils.misc import (
     format_dict_row,
@@ -149,6 +150,7 @@ class Experiment:
         env_test: gymnasium.Env,
         actor: Actor,
         critic: Critic,
+        algorithm: Algorithm,
         replay_memory: DictConfig,
         update_frequency: int,
         updates_per_step: int,
@@ -173,6 +175,7 @@ class Experiment:
             env_test (gymnasium.Env): to test the greedy policy,
             actor (Actor): actor to draw actions,
             critic (Critic): critic to evaluate state-action pairs,
+            algorithm (Algorithm): update rule of the actor and the critic,
             replay_memory (DictConfig): configuration to initialize the replay memory,
             update_frequency (int): how many training steps between updates,
             updates_per_step (int): how many times we sample a mini-batch and update
@@ -186,10 +189,10 @@ class Experiment:
                 that is the untrained baseline every curve starts from.
                 Subsequent ones fire at the multiples of L above warm_up, i.e.
                 at (warm_up // L + 1) * L, then +L each time.
-                A forced final checkpoint always fires at training_steps
-                (without launching a new test), so the last logged step is
-                always training_steps regardless of L. Pass testing_points = -1
-                to log every step.
+                A forced final checkpoint, with its test, fires at
+                training_steps if no checkpoint fired there, so the last logged
+                step is always training_steps regardless of L. Pass
+                testing_points = -1 to log every step.
                 Examples (training_steps = 10_000):
                 - testing_points = 1_000, warm_up = 1
                   => L = 10, tests at 1, 10, 20, ..., 10_000 (1_001 total).
@@ -240,6 +243,7 @@ class Experiment:
 
         self._actor = actor
         self._critic = critic
+        self._algorithm = algorithm
         self._rng_seed = rng_seed
         self._critic.reset(self._rng_seed)
         self._actor.reset(self._rng_seed)
@@ -277,6 +281,7 @@ class Experiment:
             term=np.asarray(False),
             trunc=np.asarray(False),
             next_obs=self._env_train.observation_space.sample(),
+            log_prob=np.asarray(0.0),
         )
 
         # Pre-allocate critic and arrays for test()
@@ -294,14 +299,17 @@ class Experiment:
             ]
 
         # The train return reported at each checkpoint is the mean over the last
-        # N completed episodes.
+        # N completed episodes, and so is the critic's value of their first
+        # state under the policy.
         window = max(training_return_episode_window, 1)
         self._disc_ret_train = np.full(window, np.nan)
         self._undisc_ret_train = np.full(window, np.nan)
+        self._value_start_train = np.full(window, np.nan)
         self._ep_ret_idx = 0
         self._disc_ret_test = np.nan
         self._undisc_ret_test = np.nan
         self._update_stats = StatsTracker()
+        self._step_stats = StatsTracker()
 
         self._tot_steps = 0
         self._tot_episodes = 0
@@ -310,14 +318,19 @@ class Experiment:
         # Data saved to npz at the end
         self._data = {"steps": []}
 
-        # Scalars that describe the run rather than the configuration
-        try:
-            critic_device = str(self._critic.q.device)
-            print(f":computer: (Critic) Running PyTorch on {critic_device.upper()}")
-        except Exception:
-            critic_device = None
+        # Device info
+        critic_net = getattr(self._critic, "net", None)
+        actor_net = getattr(self._actor, "_pi", None)
+        critic_device = None if critic_net is None else str(critic_net.device)
+        actor_device = None if actor_net is None else str(actor_net.device)
+        for name, device in [("Critic", critic_device), ("Actor", actor_device)]:
+            if device is not None:
+                print(f":computer: ({name}) Running PyTorch on {device.upper()}")
+
+        # Info describing the run rather than the configuration
         self._run_meta = {
             "critic_device": critic_device,
+            "actor_device": actor_device,
             "git_hash": git_hash,
             "slurm_job_id": slurm_job_id,
         }
@@ -446,6 +459,7 @@ class Experiment:
                 obs, info = self._env_train.reset(seed=env_seed)
                 self._actor.reset_episode(obs, actor_rng)
                 self._critic.reset_episode(obs, critic_rng)
+                ep_value_start = self._algorithm.state_value(self._algorithm.normalize_obs(obs), actor_rng)
                 ep_steps = 0
                 ep_disc_return = 0.0
                 ep_undisc_return = 0.0
@@ -456,7 +470,7 @@ class Experiment:
                     if self._pbar is not None:
                         self._pbar.update("training", self._tot_steps)
 
-                    act = self._actor(obs, actor_rng)
+                    act, log_prob, entropy = self._actor(self._algorithm.normalize_obs(obs), actor_rng)
                     next_obs, rwd, term, trunc, info = self._env_train.step(act)
 
                     sample = dict(
@@ -466,14 +480,17 @@ class Experiment:
                         term=term,
                         trunc=trunc,
                         next_obs=next_obs,
+                        log_prob=log_prob,
                     )
 
                     # Update statistics and decay epsilon, learning rates, and
                     # any other scheduled parameter. These run on the
                     # environment-step clock, so a schedule's `steps` means
                     # environment steps whatever update_frequency is.
+                    self._step_stats.update(entropy=entropy)
                     self._actor.post_step(**sample)
                     self._critic.post_step(**sample)
+                    self._algorithm.post_step(**sample)
                     self._replay_memory.post_step(**sample)
                     if self._critic.visit_count is not None:
                         self._critic.visit_count.update(obs, act)  # Update true count
@@ -510,17 +527,11 @@ class Experiment:
 
                     if mem_ready and time_to_update:
                         for _ in range(self._updates_per_step):
-                            # The actor updates first, so it reads the critic
-                            # as it was when the transitions were collected.
-                            actor_stats = self._actor.update(
-                                replay_memory=self._replay_memory,
-                                rng_generator=actor_rng,
-                            )
-                            update_stats = self._critic.update(
+                            update_stats = self._algorithm.update(
                                 replay_memory=self._replay_memory,
                                 rng_generator=critic_rng,
                             )
-                            self._update_stats.update(**actor_stats, **update_stats)
+                            self._update_stats.update(**update_stats)
                             self._tot_updates += 1
                             self._critic.post_update()  # target network copy
                             self._actor.post_update()
@@ -529,7 +540,7 @@ class Experiment:
                         # must mark the segment since the last update as consumed.
                         self._replay_memory.post_update_round()
 
-                    ep_disc_return += (self._critic.gamma**ep_steps) * rwd
+                    ep_disc_return += (self._algorithm.gamma**ep_steps) * rwd
                     ep_undisc_return += rwd
                     ep_steps += 1
                     obs = next_obs
@@ -539,6 +550,7 @@ class Experiment:
                         i = self._ep_ret_idx % len(self._disc_ret_train)
                         self._disc_ret_train[i] = ep_disc_return
                         self._undisc_ret_train[i] = ep_undisc_return
+                        self._value_start_train[i] = ep_value_start
                         self._ep_ret_idx += 1
 
                     if term or trunc or self._tot_steps >= self._training_steps:
@@ -580,6 +592,7 @@ class Experiment:
                 critic=self._critic,
                 env=self._env_train,
                 savepath=heatmaps_dir,
+                normalize_obs=self._algorithm.normalize_obs,
                 tot_steps=self._tot_steps,
             )
 
@@ -626,11 +639,13 @@ class Experiment:
             warnings.simplefilter("ignore", category=RuntimeWarning)
             stats = {
                 "train (γ)": np.nanmean(self._disc_ret_train),
+                "value_start": np.nanmean(self._value_start_train),
                 "train": np.nanmean(self._undisc_ret_train),
                 "test (γ)": self._disc_ret_test,
                 "test": self._undisc_ret_test,
-            } | expl_stats | self._actor.info() | self._update_stats.get()
+            } | expl_stats | self._actor.info() | self._step_stats.get() | self._update_stats.get()
         self._update_stats.reset()
+        self._step_stats.reset()
 
         if self._slurm_debug:
             stats |= memory_stats()
@@ -732,7 +747,6 @@ class Experiment:
 
         self._actor_test.copy_from(self._actor)  # it also copies the critic
         self._actor_test.eval()
-        self._critic_test.eval()
 
         # Buffers built in __init__, reset in place to not allocate new memory
         ep_disc_return = self._disc_ret_test_buf
@@ -758,7 +772,7 @@ class Experiment:
             if self._pbar is not None:
                 self._pbar.update("testing", ep_steps)
 
-            act = self._actor_test(obs, test_rng)
+            act, _, _ = self._actor_test(self._algorithm.normalize_obs(obs), test_rng)
 
             # Videos from all episodes are automatically arranged into a grid
             if self._save_videos and self._data_dir is not None:
@@ -772,7 +786,7 @@ class Experiment:
                     frames.append(frames_to_grid(frame))
 
             next_obs, rwd, term, trunc, info = self._env_test.step(act)
-            ep_disc_return += (self._critic.gamma**ep_steps) * rwd * (1.0 - ep_done)
+            ep_disc_return += (self._algorithm.gamma**ep_steps) * rwd * (1.0 - ep_done)
             ep_undisc_return += rwd * (1.0 - ep_done)
             done = np.logical_or(term, trunc)
             np.logical_or(done, ep_done, out=ep_done)  # out to use the pre-allocated array

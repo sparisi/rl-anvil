@@ -1,0 +1,38 @@
+# @package _global_
+
+defaults:
+  - default
+  - _self_
+
+agent:
+  algorithm:
+    update_critic: retrace_critic
+    update_actor: expected_actor
+    critic_warm_up: 1000
+    alpha: 0.2
+    target_entropy: null
+    alpha_lrate: 0.001
+    adv_lmbda: 0.95
+    rho_max: 1.0
+  actor:
+    id: NetworkActor
+    distribution:
+      id: Softmax
+      eps:
+        id: Constant
+        value: 1.0
+    pi:
+      id: PolicyNetwork
+      optimizer_id: AdamW
+      normalization: LayerNorm
+      nonlinearity: LeakyReLU
+      loss:
+        id: nll_loss
+      maxout_layers: 4
+      dropout_p: 0.1
+      bias: False
+      device: cpu
+      hidden_size: 64
+      max_grad_norm: 1
+      lrate: 0.001
+      encoder: ${oc.select:agent.critic.approximator.encoder,null}

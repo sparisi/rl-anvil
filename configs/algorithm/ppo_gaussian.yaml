@@ -1,0 +1,12 @@
+# @package _global_
+
+defaults:
+  - ppo_softmax
+  - _self_
+
+agent:
+  algorithm:
+    alpha: 0.0
+  actor:
+    distribution:
+      id: Gaussian

@@ -1,0 +1,44 @@
+# @package _global_
+
+agent:
+  algorithm:
+    id: Algorithm
+    update_critic: double_dqn_critic
+    update_actor: null
+    critic_warm_up: 0
+    rho_max: 1.0
+    c_max: 1.0
+    adv_lmbda: null
+    alpha: 0.0
+    target_entropy: null
+    alpha_lrate: 0.001
+    gamma: 0.99
+    lmbda: 0.95
+    clip_reward: False
+    normalize_observation: False
+    batch_size: 8
+    sequence_length: 32
+  critic:
+    id: QNetwork
+    target_copy_frequency: 1
+    tau: 0.001
+    lr:
+      id: Constant
+      value: 1.0
+    approximator:
+      id: RegressionNetwork
+      optimizer_id: AdamW
+      normalization: LayerNorm
+      nonlinearity: SiLU
+      loss:
+        id: huber_loss
+      maxout_layers: 4
+      dropout_p: 0.1
+      bias: False
+      device: cpu
+      hidden_size: 64
+      max_grad_norm: 1.0
+      lrate: 0.001
+  actor:
+    target_copy_frequency: 1
+    tau: 0.001

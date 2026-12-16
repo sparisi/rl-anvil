@@ -1,0 +1,14 @@
+# @package _global_
+
+defaults:
+  - default
+  - _self_
+
+agent:
+  actor:
+    id: Actor
+    distribution:
+      id: EpsGreedy
+      eps:
+        id: Constant
+        value: 1.0

@@ -15,7 +15,8 @@ experiment:
   testing_episodes: 1
 
 agent:
-  critic:
+  algorithm:
     gamma: 1.0
+  critic:
     approximator:
       hidden_size: 128

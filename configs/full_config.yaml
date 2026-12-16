@@ -51,14 +51,19 @@ experiment:
       constant_end_steps: ${experiment.cool_down}
 
 agent:
-  critic:
-    id:  # QNetwork
-    # ------- QCritic (all critics) -------
+  algorithm:
+    id:  # DQN
+    # ------- DQN -------
     gamma: 0.99  # discount factor
     lmbda: 0.95  # trace factor (Watkins TD(λ))
     clip_reward:  # if True, reward = np.clip(reward, -1, 1)
+    normalize_observation:  # if True, obs = (obs - running_mean) / max(running_std, 1)
     batch_size:  # samples per mini-batch
     sequence_length:  # number of consecutive steps per sample (for n-step / TD(λ) updates)
+
+  critic:
+    id:  # QNetwork
+    # ------- NetworkCritic (all critics) -------
     lr:  # learning rate scheduler
       id: LinearDecay  # Constant (takes 'value' instead of the keys below), LinearDecay, or ExponentialDecay
       init_value: 1.0
@@ -67,18 +72,17 @@ agent:
       steps: ${experiment.training_steps}
       constant_init_steps: ${experiment.warm_up}
       constant_end_steps: ${experiment.cool_down}
-    # ------- QNetwork -------
-    normalize_observation:  # if True, obs = (obs - running_mean) / max(running_std, 1)
     target_copy_frequency: 1  # after how many updates the target network is updated (hard or soft copy)
     tau: 0.001  # copy coefficient (1 = hard, <1 soft aka Polyak)
     approximator:  # Q-network
-      id:  # MSENetwork (single-Q)
+      id:  # RegressionNetwork (single-Q)
       optimizer_id:  # torch.optim class name, e.g., SGD, Adam, AdamW
       normalization:  # LayerNorm, RMSNorm, or null (None)
       nonlinearity:  # ReLU, LeakyReLU, Tanh, SiLU, ...
       maxout_layers:  # number of parallel linear experts to max over (Maxout layer width)
       bias:  # if True, linear layers have a bias term
-      loss:  # torch.nn.functional loss name (e.g., mse_loss, huber_loss)
+      loss:
+        id:  # torch.nn.functional loss name (e.g., mse_loss, huber_loss); the other keys are its arguments
       device: cpu  # torch device
       hidden_size: 32  # size of all linear layers
       dropout_p: 0.1  # dropout probability
@@ -86,15 +90,17 @@ agent:
       lrate: 0.01  # learning rate passed to the optimizer
 
   actor:
-    id:  # EpsilonGreedy, Resmax, ...
-    eps:  # exploration parameter (used by all listed actors)
-      id: LinearDecay
-      init_value: 1.0
-      end_value: 0.0
-      rate: null
-      steps: ${experiment.training_steps}
-      constant_init_steps: ${experiment.warm_up}
-      constant_end_steps: ${experiment.cool_down}
+    id:  # Actor, NetworkActor
+    distribution:
+      id:  # class of src/distributions.py: EpsGreedy, Softmax, Resmax
+      eps:  # parameter of the distribution, a schedule under the name of its constructor argument
+        id: LinearDecay
+        init_value: 1.0
+        end_value: 0.0
+        rate: null
+        steps: ${experiment.training_steps}
+        constant_init_steps: ${experiment.warm_up}
+        constant_end_steps: ${experiment.cool_down}
 
 wandb:  # W&B init arguments (forwarded to wandb.init(**cfg.wandb))
   mode:  # online, offline, disabled

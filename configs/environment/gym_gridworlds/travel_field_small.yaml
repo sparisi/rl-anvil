@@ -15,5 +15,5 @@ experiment:
   testing_episodes: 1
 
 agent:
-  critic:
+  algorithm:
     gamma: 1.0

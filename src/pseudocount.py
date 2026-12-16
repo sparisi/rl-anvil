@@ -326,6 +326,8 @@ class BinnedCountLunarLanderFull(BinnedCount):
 def tabular_count(env, n_bins: int = 40):
     if len(env.observation_space.shape) > 1:
         return None
+    if not isinstance(env.action_space, gym.spaces.Discrete):
+        return None
 
     # Envs not built by gymnasium.make (eg, OGBench) have no spec.
     env_id = getattr(getattr(env.unwrapped, "spec", None), "id", "") or ""

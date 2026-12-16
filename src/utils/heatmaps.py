@@ -191,12 +191,13 @@ def grid_reachable(env):
     return np.asarray(grid).astype(bool).ravel()
 
 
-def agent_maps(actor, critic, env):
+def agent_maps(actor, critic, env, normalize_obs=None):
     """Build the maps of a live agent and return them as (map, title) pairs: the
     visit counts the critic keeps, the goal counts the actor keeps, and its
     value functions where they can be evaluated on the grid.
 
-    The list is empty when the environment has no tabular counter."""
+    `normalize_obs` is as in value_map. The list is empty when the environment
+    has no tabular counter."""
 
     visit_count = getattr(critic, "visit_count", None)
     counter = visit_count if visit_count is not None else counter_of(env)
@@ -213,14 +214,14 @@ def agent_maps(actor, critic, env):
         counts = orient(np.asarray(visit_count()).sum(-1), shape, cartesian)
         panels.append((counts, "Visits"))
 
-    values = value_map(critic, counter_of(env), env, nan_mask)
+    values = value_map(critic, counter_of(env), env, nan_mask, normalize_obs=normalize_obs)
     if values is not None:
         panels.append((values, "Value"))
 
     return panels
 
 
-def value_map(critic, counter, env, nan_mask=None):
+def value_map(critic, counter, env, nan_mask=None, normalize_obs=None):
     """Compute V(s) = max_a Q(s, a) over the grid and return it, or None when the
     critic cannot be evaluated on it.
 
@@ -230,7 +231,10 @@ def value_map(critic, counter, env, nan_mask=None):
     orientation.
 
     `nan_mask` is true for the bins to keep and false for the ones to set to
-    NaN. See orient."""
+    NaN. See orient.
+
+    `normalize_obs`, if not None, is applied to the bin centres before the
+    network is queried."""
 
     shape = map_shape(counter)
     if shape is None or len(shape) != 2:
@@ -238,11 +242,11 @@ def value_map(critic, counter, env, nan_mask=None):
     n_states = int(np.prod(shape))
 
     q = None
-    if getattr(critic, "q", None) is not None and callable(critic.q):
+    if getattr(critic, "net", None) is not None and callable(critic.net):
         # A table returns itself when called with no arguments; a network
         # raises TypeError for the missing state and is evaluated below.
         try:
-            q = np.asarray(critic.q())
+            q = np.asarray(critic.net())
         except TypeError:
             q = None
 
@@ -254,13 +258,9 @@ def value_map(critic, counter, env, nan_mask=None):
         # smaller than the observations the critic takes.
         if np.prod(states.shape[1:]) != np.prod(env.observation_space.shape):
             return None
-        if hasattr(critic, "eval"):
-            critic.eval()
-        try:
-            q = np.asarray(critic(states))
-        finally:
-            if hasattr(critic, "train"):
-                critic.train()
+        if normalize_obs is not None:
+            states = normalize_obs(states)
+        q = np.asarray(critic(states))
 
     if q is None or q.size % n_states != 0:
         return None
@@ -799,6 +799,7 @@ def heatmaps_from_agent(
     log_scale=False,
     cbar=False,
     dpi=200,
+    normalize_obs=None,
 ):
     """Draw the visits and value of a live agent, save them as
     `savepath/<tot_steps>.png` and return the path.
@@ -806,10 +807,11 @@ def heatmaps_from_agent(
     `tot_steps` is the training step the maps describe, and only names the file.
     `annotate` writes each cell's value in it, `log_scale` compresses the colour
     scale (see scale_map), `cbar` adds a colour bar and `dpi`
-    is the resolution to save at. Returns None when the environment has no
-    tabular counter and there is nothing to draw."""
+    is the resolution to save at. `normalize_obs` is as in value_map. Returns
+    None when the environment has no tabular counter and there is nothing to
+    draw."""
 
-    panels = agent_maps(actor, critic, env)
+    panels = agent_maps(actor, critic, env, normalize_obs=normalize_obs)
     fig = draw_panels(
         panels,
         annotate=annotate,

@@ -1,75 +1,55 @@
 import numpy as np
-from abc import ABC, abstractmethod
 from omegaconf import DictConfig
 
-from src.utils.misc import random_argmax, random_choice
 import src.approximator
-import src.parameter
+import src.distributions
 from src.critic import Critic
 
 
-def eps_greedy(x: np.array, eps: float, axis: int = -1):
-    i = x == x.max(axis=axis, keepdims=True)
-    r = eps / x.shape[axis]
-    return np.where(i, (1.0 - eps) / i.sum(axis=axis, keepdims=True) + r, r)
+class Actor:
+    """
+    Actor that draws actions from a distribution (see src.distributions)
+    parameterized by some values `_x`.
+    For example, a softmax actor draws discrete actions according to probabilities
+        exp(x(s, a) / ε) / Σ_i exp(x(s, a_i) / ε)
+    and a Gaussian actor draws actions from
+        a ~ N(μ(s), σ(s)²)
+    with the values x(s) holding the mean μ(s) and the log-standard deviation
+    log σ(s).
 
-def softmax(x: np.array, eps: float = 1.0, axis: int = -1):
-    x_max = x.max(axis=axis, keepdims=True)
-    x_exp = np.exp((x - x_max) / max(eps, 1e-12))
-    return x_exp / x_exp.sum(axis=axis, keepdims=True)
+    In this base class, the values are given by the critic (there is no learned
+    actor).
+    """
 
-def resmax(x: np.array, eps: float = 1.0, axis: int = -1):
-    x_max = x.max(axis=axis, keepdims=True)
-    p_non_max = 1.0 / (x.shape[axis] + 1.0 / max(eps, 1e-12) * (x_max - x))
-    max_i = x == x_max
-    non_max_i = np.logical_not(max_i)
-    p_non_max *= non_max_i
-    p_max = 1.0 / max_i.sum(axis=axis, keepdims=True) * (1.0 - p_non_max.sum(axis=axis, keepdims=True))
-    return np.where(max_i, p_max, p_non_max)
-
-
-class Actor(ABC):
     def __init__(
         self,
         critic: Critic,
-        pi: DictConfig = None,
+        distribution: DictConfig,
         seed: int = None,
         **kwargs,
     ):
         """
         Args:
             critic (Critic): the critic,
-            pi (DictConfig): configuration to initialize the actor's own approximator
-                (e.g., a neural network). The actor acts on its outputs, and
-                `update` trains it with the critic's output.
-                If None, the actor acts on the estimates of the critic directly
-                (as in DQN), and `update` does nothing,
-            seed (int): seed to initialize the network for reproducibility,
+            distribution (DictConfig): configuration of the distribution,
+            seed (int): seed for reproducibility,
         """
 
         self._critic = critic
         self._train = True
-        self._pi = None
-        if pi is not None:
-            self._pi = getattr(src.approximator, pi.id)(
-                critic.obs_shape,
-                critic.n_actions,
-                **pi,
-                seed=seed,
-            )
-        self.reset(seed=seed)
+        self._distribution = getattr(src.distributions, distribution.id)(**distribution)
+        # The constant by which the entropy of the distribution
+        # divides -E_π[log π(a|s)] for the action space of the critic.
+        self.entropy_scale = self._distribution.entropy_scale(critic.act_space)
+        Actor.reset(self, seed=seed)
 
     def __call__(self, obs, rng_generator, **kwargs):
         """
-        Draw one action in one state. Not vectorized in training mode, when
-        the action comes from `explore`. In evaluation mode, the action comes
-        from `greedy`, which is vectorized.
+        Draw one action in one state, and return it with its log-probability
+        and the entropy of the distribution it was drawn from.
+        Not vectorized in training mode, when the action comes from `explore`.
+        In evaluation mode, the action comes from `greedy`, which is vectorized.
         """
-
-        # Always draw action in eval mode.
-        self._critic.eval()
-        if self._pi is not None:
-            self._pi.eval()
 
         if self._train:
             self.t += 1
@@ -77,80 +57,86 @@ class Actor(ABC):
         else:
             return self.greedy(obs, rng_generator, **kwargs)
 
-    def _values(self, obs):
+    def _x(self, obs, target=False):
         """
-        Return the values the actor acts on: the outputs of its own network or
-        the estimates of the critic. If normalization is enabled in the critic,
-        observations are normalized.
+        Return the estimates of the critic.
         """
 
-        if self._pi is None:
-            return self._critic(obs)  # calls self._critic._normalize_obs
-        return self._pi(self._critic._normalize_obs(obs))
+        return self._critic(obs, target=target)
+
+    def log_prob(self, obs, act=None, target=False):
+        """
+        Return the log-probabilities of the actions, or of all actions if none
+        is given and the actions are discrete. Vectorized.
+        """
+
+        return self._distribution.log_prob(self._x(obs, target=target), act)
+
+    def explore(self, obs, rng_generator, **kwargs):
+        """
+        Draw one action in one state from the policy, and return it with its
+        log-probability and the entropy of the policy.
+        """
+
+        x = self._x(obs)
+        act = self._distribution.sample(x, rng_generator)
+        return act, self._distribution.log_prob(x, act), self._distribution.entropy(x)
 
     def greedy(self, obs, rng_generator, **kwargs):
         """
-        Return the greedy action. Vectorized.
+        Return the most probable action (ties of discrete actions are broken
+        randomly). Its log-probability and entropy are zero. Vectorized.
         """
 
-        return random_argmax(self._values(obs), rng_generator, axis=-1)
+        x = self._x(obs)
+        zeros = np.zeros(np.shape(x)[:-1])
+        return self._distribution.mode(x, rng_generator), zeros, zeros
 
-    @abstractmethod
-    def explore(self, obs, rng_generator, **kwargs):
+    def entropy(self, obs):
         """
-        Draw one action in one state.
+        Return the entropy of the policy at the states `obs`. Vectorized.
         """
 
-        pass
+        return self._distribution.entropy(self._x(obs))
 
-    @abstractmethod
+    def expectation(self, obs, fn, rng_generator):
+        """
+        Return E_π[fn(a, log π(a|s))] at the states `obs`, where fn(act, log_p)
+        maps actions and their log-probabilities to values, computed by the
+        distribution with the generator `rng_generator` for the actions it
+        draws. Vectorized.
+        """
+
+        return self._distribution.expectation(self._x(obs), fn, rng_generator)
+
+    def stats(self, obs):
+        """
+        Return the statistics of the distribution at the states `obs` (see
+        the distribution).
+        """
+
+        return self._distribution.stats(self._x(obs))
+
     def info(self):
-        pass
+        return self._distribution.info()
 
     def rng_generator(self, seed=None):
         return np.random.default_rng(seed=seed)
 
-    def update(self, replay_memory, rng_generator=None, **kwargs):
-        """
-        Train the actor's own network with the advantages of the critic on the
-        transitions collected since the last update (OnlineMemory), and return
-        a dictionary of statistics. Without a network, it does nothing and
-        returns an empty dictionary.
-        The network update assumes that the transitions were sampled from the
-        policy of the network, as Softmax does with eps = 1 and a PolicyNetwork.
-        """
-
-        if self._pi is None:
-            return {}
-
-        self._pi.train()
-        self._critic.train()
-
-        batch = replay_memory.get()
-        advantages = self._critic.advantages(batch)
-
-        # Every transition is a sample for the minibatches.
-        n = advantages.size
-        obs = self._critic._normalize_obs(batch["obs"])
-        return self._pi.update(
-            obs.reshape(n, *obs.shape[2:]),
-            batch["act"].reshape(n),
-            advantages.reshape(n),
-            rng_generator=rng_generator,
-        )
+    def update(self, *args, **kwargs):
+        return {}
 
     def post_update(self, *args, **kwargs):
-        pass
+        self._distribution.step()
 
     def post_step(self, *args, **kwargs):
         pass
 
     def reset(self, seed=None):
         self.t = 0
-        if self._pi is not None:
-            self._pi.reset(seed=seed)
+        self._distribution.reset(seed)
 
-    def reset_episode(self, obs, rng_generator=None, *args, **kwargs):
+    def reset_episode(self, obs, rng_generator=None):
         pass
 
     def eval(self):
@@ -162,99 +148,126 @@ class Actor(ABC):
     def copy_from(self, source):
         self.t = source.t
         self._train = source._train
+        self._distribution.copy_from(source._distribution)
         self._critic.copy_from(source._critic)
-        if self._pi is not None:
-            self._pi.copy_from(source._pi)
 
 
-class EpsilonGreedy(Actor):
-    def __init__(self, *args, eps: DictConfig, **kwargs):
+class NetworkActor(Actor):
+    """
+    Actor with its own network, updated following the actor-critic paradigm.
+    The values `_x` are the outputs of the network.
+    Similarly to NetworkCritic, it has a target policy (a soft or hard copy of
+    the main policy network).
+    """
+
+    def __init__(
+        self,
+        critic: Critic,
+        target_copy_frequency: int,
+        tau: float,
+        distribution: DictConfig,
+        pi: DictConfig,
+        seed: int = None,
+        **kwargs,
+    ):
         """
         Args:
-            eps (DictConfig): configuration to initialize the exploration coefficient
-                epsilon,
+            critic (Critic): the critic,
+            target_copy_frequency (int): after how many updates the target
+                network of the actor is updated (hard or Polyak copy of the
+                network),
+            tau (float): Polyak averaging coefficient of the target network,
+            distribution (DictConfig): configuration of the distribution,
+            pi (DictConfig): configuration of the network,
+            seed (int): seed to initialize the network for reproducibility,
         """
 
-        self._eps = getattr(src.parameter, eps.id)(**eps)
-        Actor.__init__(self, *args, **kwargs)
+        Actor.__init__(self, critic, distribution, seed=seed, **kwargs)
+        self.target_copy_frequency = target_copy_frequency
+        self.target_copy_counter = 0
+        self.tau = tau
+        n_outputs = self._distribution.n_outputs(critic.act_space)
+        self._pi = getattr(src.approximator, pi.id)(
+            critic.obs_shape,
+            n_outputs,
+            **pi,
+            distribution=self._distribution,
+            seed=seed,
+        )
+        self._pi_target = getattr(src.approximator, pi.id)(
+            critic.obs_shape,
+            n_outputs,
+            **pi,
+            distribution=self._distribution,
+            seed=seed,
+        )
+        self._pi_target.copy_from(self._pi)
 
-    def copy_from(self, source):
-        Actor.copy_from(self, source)
-        self._eps.copy_from(source._eps)
+    def _x(self, obs, target=False):
+        """
+        Return the outputs of the network.
+        """
 
-    def explore(self, obs, rng_generator, **kwargs):
-        if rng_generator.random() < self._eps.value:
-            return rng_generator.integers(self._critic.n_actions)
-        else:
-            return random_argmax(self._values(obs), rng_generator, axis=-1)
+        net = self._pi_target if target else self._pi
+        return net(obs)
 
-    def post_step(self, *args, **kwargs):
-        self._eps.step()
+    def reparam_update(self, obs, loss_fn, rng_generator, weights=1.0):
+        """
+        Update using the reparameterization  trick (Kingma and Welling, 2014).
+        See PolicyNetwork.reparam_update for more details.
+        """
+
+        obs = np.asarray(obs, dtype=np.float32)
+        eps = rng_generator.standard_normal((obs.shape[0], *self._critic.act_space.shape))
+        weights = np.broadcast_to(weights, obs.shape[:1]).astype(np.float32)
+        loss, gradient_norm = self._pi.reparam_update(obs, eps, loss_fn, weights)
+
+        return {
+            "policy_loss": loss.mean(),
+            "policy_grad_norm": gradient_norm,
+        }
+
+    def update(self, obs, act, ratio, advantage, weight=None, **kwargs):
+        """
+        Take one step on the network and return the mean loss and the gradient
+        norm. Every sample is weighted by the product of the importance
+        sampling ratio, the advantage, and the optional weight.
+        """
+
+        weighted_advantage = advantage if weight is None else advantage * weight
+        weights = weighted_advantage * ratio
+        loss, gradient_norm, _ = self._pi.update(
+            obs,
+            target=act,
+            weights=weights,
+        )
+
+        return {
+            "policy_loss": loss.mean(),
+            "policy_grad_norm": gradient_norm,
+        }
+
+    def post_update(self, *args, **kwargs):
+        """
+        Step the parameters of the distribution and update the target network.
+        """
+
+        Actor.post_update(self)
+        self.target_copy_counter += 1
+        if self.target_copy_counter % self.target_copy_frequency == 0:
+            self.target_copy_counter = 0
+            self._pi_target.copy_from(self._pi, self.tau)
 
     def reset(self, seed=None):
         Actor.reset(self, seed=seed)
-        self._eps.reset()
-
-    def info(self):
-        return {"eps": self._eps.value}
-
-
-class Resmax(Actor):
-    def __init__(self, *args, eps: DictConfig, **kwargs):
-        """
-        Args:
-            eps (DictConfig): configuration to initialize the exploration coefficient
-                epsilon,
-        """
-
-        self._eps = getattr(src.parameter, eps.id)(**eps)
-        Actor.__init__(self, *args, **kwargs)
+        self.target_copy_counter = 0
+        self._pi.reset(seed=seed)
+        self._pi_target.copy_from(self._pi)
 
     def copy_from(self, source):
         Actor.copy_from(self, source)
-        self._eps.copy_from(source._eps)
-
-    def explore(self, obs, rng_generator, **kwargs):
-        p = resmax(self._values(obs), self._eps.value)
-        return random_choice(p, rng_generator, axis=-1)
-
-    def post_step(self, *args, **kwargs):
-        self._eps.step()
-
-    def reset(self, seed=None):
-        Actor.reset(self, seed=seed)
-        self._eps.reset()
-
-    def info(self):
-        return {"eps": self._eps.value}
-
-
-class Softmax(Actor):
-    def __init__(self, *args, eps: DictConfig, **kwargs):
-        """
-        Args:
-            eps (DictConfig): configuration to initialize the exploration coefficient
-                epsilon (eps → 0 makes the distribution greedy; eps → ∞ makes it
-                uniform; eps = 1 recovers vanilla categorical / softmax sampling),
-        """
-
-        self._eps = getattr(src.parameter, eps.id)(**eps)
-        Actor.__init__(self, *args, **kwargs)
-
-    def copy_from(self, source):
-        Actor.copy_from(self, source)
-        self._eps.copy_from(source._eps)
-
-    def explore(self, obs, rng_generator, **kwargs):
-        p = softmax(self._values(obs), self._eps.value)
-        return random_choice(p, rng_generator, axis=-1)
-
-    def post_step(self, *args, **kwargs):
-        self._eps.step()
-
-    def reset(self, seed=None):
-        Actor.reset(self, seed=seed)
-        self._eps.reset()
-
-    def info(self):
-        return {"eps": self._eps.value}
+        self.target_copy_frequency = source.target_copy_frequency
+        self.target_copy_counter = source.target_copy_counter
+        self.tau = source.tau
+        self._pi.copy_from(source._pi)
+        self._pi_target.copy_from(source._pi_target)

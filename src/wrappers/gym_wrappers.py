@@ -83,6 +83,30 @@ class RandomActionWrapper(gymnasium.ActionWrapper):
         return action
 
 
+class TanhSquashAction(gymnasium.ActionWrapper):
+    """
+    Map an action u to low + (tanh(u) + 1) · (high - low) / 2, where [low, high]
+    are the bounds of the Box action space of the environment, which must be
+    finite. The action space of the wrapper is the unbounded Box of the same
+    shape and dtype.
+    """
+
+    def __init__(self, env):
+        super().__init__(env)
+        space = env.action_space
+        if not isinstance(space, gymnasium.spaces.Box):
+            raise ValueError(f"TanhSquashAction needs a Box action space, got {type(space).__name__}.")
+        if not (np.isfinite(space.low).all() and np.isfinite(space.high).all()):
+            raise ValueError(f"TanhSquashAction needs finite action bounds, got low={space.low} and high={space.high}.")
+        self.low = np.asarray(space.low, dtype=np.float64)
+        self.high = np.asarray(space.high, dtype=np.float64)
+        self.action_space = gymnasium.spaces.Box(-np.inf, np.inf, shape=space.shape, dtype=space.dtype)
+
+    def action(self, action):
+        squashed = np.tanh(np.asarray(action, dtype=np.float64))
+        return (self.low + (squashed + 1.0) * 0.5 * (self.high - self.low)).astype(self.env.action_space.dtype)
+
+
 def wrapper_class(name):
     """
     Return the wrapper class whose full dotted path is `name`, imported from

@@ -61,7 +61,7 @@ pip install git+https://github.com/sparisi/gym_gridworlds.git
 
 ## Quick Demo
 ```
-python main.py environment=gymnasium/pendulum_discrete algorithm=eps_greedy results.data_dir=data_demo results.save_videos=True results.save_heatmaps=True results.save_memory=True experiment.training_steps=25000 experiment.testing_points=25
+python main.py environment=gymnasium/pendulum_discrete algorithm=dqn_eps_greedy results.data_dir=data_demo results.save_videos=True results.save_heatmaps=True results.save_memory=True experiment.training_steps=25000 experiment.testing_points=25
 python merge_media.py -f data_demo/07d0949c -n 3 --resize_videos=0.5 --gif --frameskip_videos=1
 ```
 
@@ -93,8 +93,11 @@ steps | train (γ) |      train |  test (γ) |       test |   sa_% |   sa_h |   
 ✅ Run over
 ```
 
-- After `steps`, the next four columns denote the expected return (both γ-discounted
-  and not) of the training (exploration) and testing (greedy) policy.
+- After `steps`, the next columns denote the expected return (both γ-discounted
+  and not) of the training (exploration) and testing (greedy) policy. Runs
+  also report `value_start`, the critic's value of the first state of the
+  training episodes under the policy, averaged over the same episodes as
+  `train (γ)`.
 - The next four are coverage and entropy of the state-action and state-only spaces.
 - The next is the ε-value of the policy (linearly decaying in this example).
 - Then there are algorithm-specific statistics, averaged over all updates since
@@ -170,14 +173,16 @@ transitions for TD(λ), and the target network is soft-copied after every update
 `experiment.update_frequency` to trade sample efficiency for speed.
 
 Hydra composes the configuration from the `defaults` list of
-[`configs/default.yaml`](configs/default.yaml), in this order: `agent`,
-`algorithm`, `environment`, `wandb`, `hydra`, and last `default.yaml` itself
-(`_self_`). A file later in the list overrides the keys set by an earlier one,
-and command-line overrides are applied after all of them. The `algorithm` and
-`environment` files are declared with `# @package _global_`, so they can set keys
-anywhere in the configuration: an algorithm file changes the agent defaults, and
-an environment file can change the agent and the experiment once more, e.g., the
-encoder and the number of training steps for that environment.
+[`configs/default.yaml`](configs/default.yaml), in this order: `algorithm`,
+`environment`, `wandb`, `hydra`, and last `default.yaml` itself (`_self_`). A
+file later in the list overrides the keys set by an earlier one, and
+command-line overrides are applied after all of them. Every algorithm file
+starts from [`configs/algorithm/default.yaml`](configs/algorithm/default.yaml),
+the hyperparameters shared by all algorithms, and sets only what differs. The
+`algorithm` and `environment` files are declared with `# @package _global_`, so
+they can set keys anywhere in the configuration: an environment file can change
+the agent and the experiment once more, e.g., the encoder and the number of
+training steps for that environment.
 
 The environment and the algorithm are the two most important groups, because
 runs and plots are grouped by them. A run records the composed configuration,
@@ -196,15 +201,15 @@ familiarizing yourself with the sweep and plot examples (see
 > like
 >
 > ```yaml
-> eps_greedy:
->   gymnasium/mountain_car: {agent.actor.eps.init_value: 0.5}
->   gym_gridworlds/four_rooms: {agent.actor.eps.init_value: 0.2}
+> dqn_eps_greedy:
+>   gymnasium/mountain_car: {agent.actor.distribution.eps.init_value: 0.5}
+>   gym_gridworlds/four_rooms: {agent.actor.distribution.eps.init_value: 0.2}
 > ```
 >
 > and pass
 >
 > ```
-> python main.py algorithm=eps_greedy environment=gymnasium/mountain_car ++tuned=eps_init
+> python main.py algorithm=dqn_eps_greedy environment=gymnasium/mountain_car ++tuned=eps_init
 > ```
 
 ### 2. Training and Testing + Reproducibility

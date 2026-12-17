@@ -1,8 +1,9 @@
 """Goal selections of a goal-conditioned actor read from a replay-memory dump:
 the cause of each goal reselection under the true visit Q-function, the true
-progress toward the goal replaced at the reselections attributed to
-approximation error, and whether each goal unreachable from the state of its
-last selection was replaced by a reselection.
+progress toward the goal replaced and the optimality of the actions taken
+toward it at the reselections attributed to approximation error, and whether
+each goal unreachable from the state of its last selection was replaced by a
+reselection.
 
 The arrays over the steps of a dump are `state` and `goal`, the counter bins of
 its `obs` and `goal_obs`, `start_idx`, the index of the starting position of the
@@ -15,7 +16,7 @@ step."""
 
 import numpy as np
 
-from src.actor import ACT_RANDOM
+from src.actor import ACT_GCRL, ACT_RANDOM
 
 # Causes of a goal reselection, in the order reselection_causes tests them.
 RESELECTION_CAUSES = (
@@ -25,6 +26,14 @@ RESELECTION_CAUSES = (
     "suboptimal_action",
     "env_noise",
     "critic_error",
+)
+
+# Optimality of the actions taken toward the goal replaced at a reselection
+# attributed to critic_error, in the order critic_error_optimality tests them.
+CRITIC_ERROR_OPTIMALITY = (
+    "one_optimal",
+    "all_optimal",
+    "some_not_optimal",
 )
 
 
@@ -186,3 +195,51 @@ def critic_error_progress(true_visit, state, start_idx, goal, goal_act, selected
         d = np.log((v - floor) / (true_visit.reward_hit - floor)) / np.log(gamma)
         progress[t] = d[0] - d[1]
     return progress
+
+
+def critic_error_optimality(
+    true_visit,
+    state,
+    start_idx,
+    goal,
+    act,
+    goal_act,
+    has_goal,
+    act_source,
+    selected,
+    causes,
+    tol,
+):
+    """Return an int array over the steps of a replay-memory dump holding, at
+    every reselection `causes` (as reselection_causes returns them) attributes to
+    critic_error, the index in CRITIC_ERROR_OPTIMALITY of the optimality of the
+    actions taken toward the goal replaced, and -1 at every other step.
+
+    The goal replaced, g with goal action a_g, was selected at the last goal
+    selection before the reselection, at step t_sel, and is replaced at step t.
+    With the true visit Q-function `true_visit` (src.oracle.TrueVisitQ) and
+    V*(x, g) = max_a Q*(x, a | g, a_g), an action a at state x is optimal when
+    Q*(x, a | g, a_g) >= V*(x, g) - `tol`. The greedy actions are the actions of
+    the steps from t_sel to t - 1 that hold a goal reachable from their state
+    and whose `act_source` is ACT_GCRL. The class is the first that holds of:
+    - one_optimal: t = t_sel + 1 and the action of step t_sel is optimal,
+    - all_optimal: every greedy action is optimal,
+    - some_not_optimal: a greedy action is not optimal."""
+
+    q, reach = true_visit.q, true_visit.reach
+    optimality = np.full(len(state), -1, dtype=np.int64)
+    sel = np.flatnonzero(selected)
+    for t in np.flatnonzero(causes == RESELECTION_CAUSES.index("critic_error")):
+        t_sel = sel[np.searchsorted(sel, t) - 1]
+        g, a_g = int(goal[t - 1]), int(goal_act[t - 1])
+        ks = np.arange(t_sel, t)
+        x, i = state[ks], start_idx[ks]
+        optimal = q[x, i, g, act[ks], a_g] >= q[x, i, g, :, a_g].max(axis=-1) - tol
+        greedy = has_goal[ks] & reach[x, i, g] & (act_source[ks] == ACT_GCRL)
+        if t == t_sel + 1 and optimal[0]:
+            optimality[t] = 0
+        elif optimal[greedy].all():
+            optimality[t] = 1
+        else:
+            optimality[t] = 2
+    return optimality

@@ -5,7 +5,7 @@ The plot config names the configurations and the environments to draw, as for
 plot_results.py (see configs/plots/gcrl_selections/reselections.yaml). Runs are selected
 as plot_results.py selects them: a run is drawn only when its whole
 configuration is the one its entry composes to. For every environment group,
-three files are written in <root>/<plot config>, the path of the plot config
+four files are written in <root>/<plot config>, the path of the plot config
 under configs/plots without the extension:
 
   reselection_causes_<group>.png
@@ -25,6 +25,15 @@ under configs/plots without the extension:
                     their episode, with their number and the median steps from
                     their first selection to the reselection at the end of the
                     bar (see src.utils.reachability.unreachable_selections).
+  reselection_optimal_<group>.png
+                    a 100% stacked horizontal bar per environment and entry
+                    with reselections attributed to approximation error: the
+                    fraction of them, pooled over seeds, that came one step
+                    after their selection with an optimal action, that followed
+                    several greedy actions all optimal, and that followed a
+                    greedy action not optimal under Q*, with their number at
+                    the end of the bar (see
+                    src.utils.reachability.critic_error_optimality).
   reselection_causes_steps_<group>.png
                     the same reselections over training, a row per entry and a
                     column per environment with reselections: a histogram in
@@ -116,7 +125,9 @@ from src.utils.plot import (
     tex_kwargs,
 )
 from src.utils.reachability import (
+    CRITIC_ERROR_OPTIMALITY,
     RESELECTION_CAUSES,
+    critic_error_optimality,
     critic_error_progress,
     reselection_causes,
     unreachable_selections,
@@ -166,6 +177,14 @@ CAUSE_STYLE = {
 UNREACHABLE_STYLE = {
     "replaced": ("Replaced by the check", "#b2182b", "white"),
     "kept": ("Kept until the end of the episode", "#fddbc7", "black"),
+}
+# Label, color and label color of each class of CRITIC_ERROR_OPTIMALITY, in its
+# order: the grey of critic_error for the reselections after optimal actions
+# alone, the blue of suboptimal_action for those after an action not optimal.
+OPTIMAL_STYLE = {
+    "one_optimal": ("One optimal action", "#4d4d4d", "white"),
+    "all_optimal": ("Several actions, all optimal", "#bababa", "black"),
+    "some_not_optimal": ("Some action not optimal", "#4393c3", "white"),
 }
 # Statistic, label and color of each curve drawn over the bars of
 # reselection_causes_steps: the absolute error of the difference
@@ -344,13 +363,15 @@ def true_visit_of(env_cfg, critic_cfg):
 
 
 def read_memory_causes(run_dir, mem_file):
-    """Return `(causes, progress, fates, held)` for the memory dump `mem_file` of
-    a run in `run_dir`: the cause of every reselection, as reselection_causes
-    returns them, the true progress of the reselections attributed to
-    critic_error, as critic_error_progress returns it, and whether a
+    """Return `(causes, progress, fates, held, optimality)` for the memory dump
+    `mem_file` of a run in `run_dir`: the cause of every reselection, as
+    reselection_causes returns them, the true progress of the reselections
+    attributed to critic_error, as critic_error_progress returns it, and whether a
     reselection replaced every goal unreachable from the state of its last
     selection, with the steps it was held before, as unreachable_selections
-    returns them. Return None when the
+    returns them, and the optimality of the actions taken toward the goal of
+    the reselections attributed to critic_error, as critic_error_optimality
+    returns it. Return None when the
     dump or the run's cfg.yaml cannot be read, the dump lacks a key of
     MEMORY_KEYS, the environment has no tabular counter, true_visit_of gives
     no true visit Q-function, or the true visit Q-function depends on the index
@@ -417,7 +438,20 @@ def read_memory_causes(run_dir, mem_file):
         selected,
         flat["term"].astype(bool) | flat["trunc"].astype(bool),
     )
-    return causes, progress, fates, held
+    optimality = critic_error_optimality(
+        true_visit,
+        state,
+        start_idx,
+        goal,
+        flat["act"].astype(np.int64),
+        goal_act,
+        flat["has_goal"].astype(bool),
+        flat["act_source"],
+        selected,
+        causes,
+        ORACLE_TOL,
+    )
+    return causes, progress, fates, held, optimality
 
 
 def memory_causes(config_id, seed):
@@ -452,7 +486,7 @@ def cause_runs(drawing, env, index):
     reselection_causes), leaving out the runs without them (see
     read_memory_causes)."""
 
-    return [causes for causes, _progress, _fates, _held in memory_runs(drawing, env, index)]
+    return [causes for causes, _progress, _fates, _held, _optimality in memory_runs(drawing, env, index)]
 
 
 def progress_rates(drawing, env, index):
@@ -463,7 +497,7 @@ def progress_rates(drawing, env, index):
     mean number per seed per 1,000 training steps over the steps of their memory
     dumps. Return None when no run has them (see read_memory_causes)."""
 
-    runs = [progress for _causes, progress, _fates, _held in memory_runs(drawing, env, index)]
+    runs = [progress for _causes, progress, _fates, _held, _optimality in memory_runs(drawing, env, index)]
     if not runs:
         return None
     k = np.rint(np.concatenate([p[~np.isnan(p)] for p in runs])).astype(np.int64)
@@ -706,10 +740,24 @@ def unreachable_stats(drawing, env, index):
     when no reselection replaced one."""
 
     runs = memory_runs(drawing, env, index)
-    fates = np.concatenate([f[f >= 0] for _causes, _progress, f, _held in runs] or [np.zeros(0)])
-    held = np.concatenate([h[~np.isnan(h)] for _causes, _progress, _fates, h in runs] or [np.zeros(0)])
+    fates = np.concatenate([f[f >= 0] for _causes, _progress, f, _held, _optimality in runs] or [np.zeros(0)])
+    held = np.concatenate([h[~np.isnan(h)] for _causes, _progress, _fates, h, _optimality in runs] or [np.zeros(0)])
     steps = np.median(held) if held.size else np.nan
     return int((fates == 1).sum()), int((fates == 0).sum()), steps
+
+
+def optimality_counts(drawing, env, index):
+    """Return how many reselections attributed to critic_error of each class of
+    CRITIC_ERROR_OPTIMALITY (see critic_error_optimality) the runs entry `index`
+    selects in `env` made, summed over their seeds."""
+
+    return sum(
+        (
+            np.bincount(o[o >= 0], minlength=len(CRITIC_ERROR_OPTIMALITY))
+            for _causes, _progress, _fates, _held, o in memory_runs(drawing, env, index)
+        ),
+        np.zeros(len(CRITIC_ERROR_OPTIMALITY), dtype=np.int64),
+    )
 
 
 def kilo(n):
@@ -850,17 +898,59 @@ def draw_unreachable_figure(drawing, name, envs):
         list(UNREACHABLE_STYLE.values()),
         notes,
     )
-    if not args.no_legend:
-        fig.legend(
-            [mpatches.Patch(facecolor=color, edgecolor="white") for _label, color, _text in UNREACHABLE_STYLE.values()],
-            [label for label, _color, _text in UNREACHABLE_STYLE.values()],
-            ncol=len(UNREACHABLE_STYLE),
-            frameon=False,
-            fontsize=FONT_SIZE - 2,
-            loc="upper center",
-            bbox_to_anchor=(0.5, legend_top(fig, [ax])),
-        )
+    share_legend(fig, ax, UNREACHABLE_STYLE)
     return save_and_close(fig, drawing.output_dir, name, vprint)
+
+
+def draw_optimal_figure(drawing, name, envs):
+    """Draw the reselections attributed to critic_error by the optimality of the
+    actions taken toward their goal (see optimality_counts) as a 100% stacked
+    horizontal bar per (environment, entry) of `envs` with at least one (see
+    draw_share_figure), and return the number of figures written.
+
+    The segments of a bar are the fractions of the reselections, pooled over the
+    seeds, of each class of CRITIC_ERROR_OPTIMALITY, in the order and the
+    colors of OPTIMAL_STYLE, with its legend below. At the end of the bar,
+    "total = <reselections>" is written, the count written by kilo."""
+
+    bars, notes = [], []
+    for env in envs:
+        for i in range(len(drawing.entries)):
+            counts = optimality_counts(drawing, env, i)
+            if counts.sum() > 0:
+                bars.append((env, i, counts))
+                notes.append(f"total = {kilo(int(counts.sum()))}")
+    if not bars:
+        vprint(f"  No reselection attributed to approximation error for {name}, skipping.")
+        return 0
+
+    fig, ax = draw_share_figure(
+        drawing,
+        "Reselections Caused by Approximation Error",
+        bars,
+        list(OPTIMAL_STYLE.values()),
+        notes,
+    )
+    share_legend(fig, ax, OPTIMAL_STYLE)
+    return save_and_close(fig, drawing.output_dir, name, vprint)
+
+
+def share_legend(fig, ax, styles):
+    """Draw the legend of `styles`, a (label, color, label color) per segment of
+    draw_share_figure, in one row under where `ax` and its tick labels end (see
+    legend_top), unless --no_legend."""
+
+    if args.no_legend:
+        return
+    fig.legend(
+        [mpatches.Patch(facecolor=color, edgecolor="white") for _label, color, _text in styles.values()],
+        [label for label, _color, _text in styles.values()],
+        ncol=len(styles),
+        frameon=False,
+        fontsize=FONT_SIZE - 2,
+        loc="upper center",
+        bbox_to_anchor=(0.5, legend_top(fig, [ax])),
+    )
 
 
 def cause_hist(drawing, env, index):
@@ -1177,6 +1267,7 @@ def draw_config(config_name, cfg):
         suffix = f"_{group_name}" if group_name else ""
         written += draw_cause_figure(drawing, f"reselection_causes{suffix}", present)
         written += draw_unreachable_figure(drawing, f"reselection_unreachable{suffix}", present)
+        written += draw_optimal_figure(drawing, f"reselection_optimal{suffix}", present)
         written += draw_cause_steps_figure(drawing, f"reselection_causes_steps{suffix}", present)
     for group_name, envs in (cfg.get("histograms") or {}).items():
         present = [e for e in envs if (drawing.env_stem == e).any()]

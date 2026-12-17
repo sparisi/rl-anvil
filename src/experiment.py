@@ -245,6 +245,9 @@ class Experiment:
         self._critic = critic
         self._algorithm = algorithm
         self._rng_seed = rng_seed
+        # The critic and the actor get different seeds, drawn from
+        # np.random.SeedSequence(rng_seed), so that their networks start from
+        # different weights.
         critic_seed, actor_seed = (int(s) for s in np.random.SeedSequence(self._rng_seed).generate_state(2))
         self._critic.reset(critic_seed)
         self._actor.reset(actor_seed)

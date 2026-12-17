@@ -2,7 +2,6 @@ import traceback
 import subprocess
 import gymnasium
 import hydra
-import numpy as np
 from omegaconf import DictConfig, OmegaConf, open_dict
 import os
 from functools import partial
@@ -65,20 +64,17 @@ def _run(cfg: DictConfig) -> None:
             [partial(make_env, **test_overrides) for _ in range(cfg.experiment.testing_episodes)]
         )
 
-    # Make agent. The critic and the actor get different seeds, drawn from
-    # np.random.SeedSequence(rng_seed), so that their networks start from
-    # different weights.
-    critic_seed, actor_seed = (int(s) for s in np.random.SeedSequence(cfg.experiment.rng_seed).generate_state(2))
+    # Make agent. Experiment seeds the critic and the actor when it resets them.
     critic = getattr(src.critic, cfg.agent.critic.id)(
         env_train.observation_space,
         env_train.action_space,
         **cfg.agent.critic,
-        seed=critic_seed,
+        seed=None,
     )
     actor = getattr(src.actor, cfg.agent.actor.id)(
         critic,
         **cfg.agent.actor,
-        seed=actor_seed,
+        seed=None,
     )
     algorithm = getattr(src.algorithm, cfg.agent.algorithm.id)(actor, critic, **cfg.agent.algorithm)
 

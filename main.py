@@ -9,6 +9,7 @@ from rich import print
 import wandb
 
 from src.utils.id import prepare_run
+from src.utils.misc import cantor_pairing
 from src.wrappers import gym_wrappers
 from src.experiment import Experiment
 import src.actor
@@ -64,17 +65,18 @@ def _run(cfg: DictConfig) -> None:
             [partial(make_env, **test_overrides) for _ in range(cfg.experiment.testing_episodes)]
         )
 
-    # Make agent
+    # Make agent. The critic and the actor get different seeds, so that their
+    # networks start from different weights.
     critic = getattr(src.critic, cfg.agent.critic.id)(
         env_train.observation_space,
         env_train.action_space,
         **cfg.agent.critic,
-        seed=cfg.experiment.rng_seed,
+        seed=cantor_pairing(cfg.experiment.rng_seed, 0),
     )
     actor = getattr(src.actor, cfg.agent.actor.id)(
         critic,
         **cfg.agent.actor,
-        seed=cfg.experiment.rng_seed,
+        seed=cantor_pairing(cfg.experiment.rng_seed, 1),
     )
     algorithm = getattr(src.algorithm, cfg.agent.algorithm.id)(actor, critic, **cfg.agent.algorithm)
 

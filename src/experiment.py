@@ -20,6 +20,7 @@ from src.utils.misc import (
     format_dict_row,
     atomic_open,
     StatsTracker,
+    cantor_pairing,
 )
 from src.utils.slurm import (
     cgroup_memory,
@@ -245,8 +246,8 @@ class Experiment:
         self._critic = critic
         self._algorithm = algorithm
         self._rng_seed = rng_seed
-        self._critic.reset(self._rng_seed)
-        self._actor.reset(self._rng_seed)
+        self._critic.reset(cantor_pairing(self._rng_seed, 0))
+        self._actor.reset(cantor_pairing(self._rng_seed, 1))
 
         self._update_frequency = update_frequency
         self._updates_per_step = updates_per_step

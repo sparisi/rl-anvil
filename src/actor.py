@@ -75,13 +75,14 @@ class Actor:
     def explore(self, obs, rng_generator, **kwargs):
         """
         Draw one action in one state from the policy, and return it with its
-        log-probability and the entropy of the policy (see `entropy`).
+        log-probability and -log π(a|s) / `entropy_scale`, a one-sample
+        estimate of the entropy of the policy (see `entropy`).
         """
 
         x = self._x(obs)
         act = self._distribution.sample(x, rng_generator)
-        entropy = -self._distribution.expectation(x, lambda a, log_p: log_p, rng_generator) / self.entropy_scale
-        return act, self._distribution.log_prob(x, act), entropy
+        log_p = self._distribution.log_prob(x, act)
+        return act, log_p, -log_p / self.entropy_scale
 
     def greedy(self, obs, rng_generator, **kwargs):
         """

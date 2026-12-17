@@ -460,7 +460,8 @@ class Experiment:
                 obs, info = self._env_train.reset(seed=env_seed)
                 self._actor.reset_episode(obs, actor_rng)
                 self._critic.reset_episode(obs, critic_rng)
-                ep_value_start = self._algorithm.state_value(self._algorithm.normalize_obs(obs), actor_rng)
+                value_rng = np.random.default_rng([self._rng_seed, 1, self._tot_episodes])
+                ep_value_start = self._algorithm.state_value(self._algorithm.normalize_obs(obs), value_rng)
                 ep_steps = 0
                 ep_disc_return = 0.0
                 ep_undisc_return = 0.0

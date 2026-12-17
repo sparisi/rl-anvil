@@ -303,19 +303,19 @@ TIMEOUTS_ADJUST_ALGO = {
 # requested without MPS. With --cuda and seeds_per_chunk > 1, measure the CUDA
 # runs separately and expect OOMs or GPU time-slicing.
 # See the docstring for instructions to estimate requested memory.
-BASE_MEM_MB = 1250
+BASE_MEM_MB = 1125
 PER_SEED_MEM_MB = {
-    "gymnasium/lunar_lander": 850,
-    "gymnasium/cart_pole": 650,
-    "gymnasium/pendulum_discrete": 650,
-    "gymnasium/acrobot": 650,
-    "gymnasium/mountain_car": 550,
-    "gym_gridworlds/four_rooms": 600,
-    "gym_gridworlds/large": 300,
-    "gym_gridworlds/travel_field_small": 900,
-    "gymnasium/lunar_lander_continuous": 1000,
-    "mujoco/reacher": 1200,
-    "mujoco/half_cheetah": 1500,
+    "gymnasium/lunar_lander": 765,
+    "gymnasium/cart_pole": 585,
+    "gymnasium/pendulum_discrete": 585,
+    "gymnasium/acrobot": 585,
+    "gymnasium/mountain_car": 495,
+    "gym_gridworlds/four_rooms": 540,
+    "gym_gridworlds/large": 270,
+    "gym_gridworlds/travel_field_small": 810,
+    "gymnasium/lunar_lander_continuous": 900,
+    "mujoco/reacher": 1080,
+    "mujoco/half_cheetah": 1350,
 }
 
 

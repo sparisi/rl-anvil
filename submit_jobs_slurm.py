@@ -264,17 +264,17 @@ DEFAULT_OVERRIDES = [
 # this budget, not the sum over its seeds, because the seeds run concurrently as
 # tasks.
 TIMEOUTS_ENV = {
-    "gymnasium/lunar_lander": 180,
-    "gymnasium/cart_pole": 70,
+    "gymnasium/lunar_lander": 40,
+    "gymnasium/cart_pole": 20,
     "gymnasium/pendulum_discrete": 20,
-    "gymnasium/acrobot": 90,
+    "gymnasium/acrobot": 25,
     "gymnasium/mountain_car": 170,
     "gym_gridworlds/four_rooms": 60,
     "gym_gridworlds/large": 30,
     "gym_gridworlds/travel_field_small": 90,
-    "gymnasium/lunar_lander_continuous": 150,
-    "mujoco/reacher": 105,
-    "mujoco/half_cheetah": 270,
+    "gymnasium/lunar_lander_continuous": 30,
+    "mujoco/reacher": 20,
+    "mujoco/half_cheetah": 45,
 }
 
 # Use this to customize timeouts: {algorithm: factor} applied to TIMEOUTS_ENV.

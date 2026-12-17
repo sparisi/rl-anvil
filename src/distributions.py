@@ -5,9 +5,10 @@ over the leading dimensions of x and return np.arrays, except `rsample`, which
 returns tensors, and `log_prob` with `with_gradient`, which returns tensors
 differentiable in x.
 
-The entropy of a distribution is -E_π[log π(a)] / `entropy_scale`, and the
-expectation E_π[fn(a, log π(a))] of a function fn is computed by
-`expectation`, exactly over all the actions or estimated from drawn actions.
+The expectation E_π[fn(a, log π(a))] of a function fn is computed by
+`expectation`, exactly over all the actions or estimated from drawn actions,
+and the entropy of a distribution is -E_π[log π(a)] / `entropy_scale`,
+computed with `expectation`.
 """
 
 import gymnasium
@@ -32,8 +33,8 @@ class Distribution(ABC):
     @abstractmethod
     def entropy_scale(self, act_space):
         """
-        Return the constant by which `entropy` divides -E_π[log π(a)] for the
-        action space `act_space`.
+        Return the constant by which the entropy divides -E_π[log π(a)] for
+        the action space `act_space`.
         """
 
     @abstractmethod
@@ -68,12 +69,6 @@ class Distribution(ABC):
     def mode(self, x, rng_generator):
         """
         Return the most probable action.
-        """
-
-    @abstractmethod
-    def entropy(self, x):
-        """
-        Return the entropy of the distribution.
         """
 
     def stats(self, x):
@@ -148,11 +143,6 @@ class Categorical(Distribution):
 
     def mode(self, x, rng_generator):
         return random_argmax(self._log_probs(x).numpy(), rng_generator, axis=-1)
-
-    def entropy(self, x):
-        log_p = self._log_probs(x)
-        entropy = -torch.where(log_p > -torch.inf, log_p.exp() * log_p, 0.0).sum(-1)
-        return entropy.numpy() / np.log(log_p.shape[-1])
 
     def stats(self, x):
         """
@@ -277,7 +267,7 @@ class Gaussian(Distribution):
         π(a) = N(a; μ, diag(σ²))
 
     Log-probabilities are log-densities, and the entropy is the differential
-    entropy (not normalized).
+    entropy (not normalized), estimated with `expectation`.
     `rsample` returns a = μ + σ · ε for the noise ε, differentiable in x.
     Expectations E_π[fn(a, log π(a))] are estimated by the mean of fn over
     `n_expectation` actions a drawn from π per state, with fn called once on
@@ -338,10 +328,6 @@ class Gaussian(Distribution):
     def mode(self, x, rng_generator):
         return self._mean_log_std(x)[0].numpy()
 
-    def entropy(self, x):
-        _, log_std = self._mean_log_std(x)
-        return log_std.sum(-1).numpy() + 0.5 * log_std.shape[-1] * np.log(2.0 * np.pi * np.e)
-
     def stats(self, x):
         """
         Return the mean log σ (`log_std_mean`) and the maximum |μ|
@@ -353,3 +339,25 @@ class Gaussian(Distribution):
             "log_std_mean": log_std.mean().item(),
             "max_abs_mean": mean.abs().max().item(),
         }
+
+
+class TanhGaussian(Gaussian):
+    """
+    Gaussian whose log-probabilities are the log-densities of tanh(u), for the
+    Gaussian sample u:
+
+        log π(u) = log N(u; μ, diag(σ²)) - Σ_i log(1 - tanh²(u_i))
+
+    The actions are the samples u, which the environment squashes into its
+    action space (see TanhSquashAction), so the log-probabilities are those of
+    the executed actions, up to the constant of the affine map to the bounds
+    of the action space. The entropy is that of the squashed actions.
+    """
+
+    def log_prob(self, x, act=None, with_gradient=False):
+        log_p = Gaussian.log_prob(self, x, act, with_gradient=True)
+        act = torch.as_tensor(act, dtype=log_p.dtype, device=log_p.device)
+        # log(1 - tanh(u)²) = 2 (log 2 - u - softplus(-2 u))
+        log_jac = (2.0 * (np.log(2.0) - act - nn.functional.softplus(-2.0 * act))).sum(-1)
+        log_p = log_p - log_jac
+        return log_p if with_gradient else log_p.numpy()

@@ -92,7 +92,7 @@ agent:
   actor:
     id:  # Actor, NetworkActor
     distribution:
-      id:  # class of src/distributions.py: EpsGreedy, Softmax, Resmax
+      id:  # class of src/distributions.py: EpsGreedy, Softmax, Resmax, Gaussian, TanhGaussian
       eps:  # parameter of the distribution, a schedule under the name of its constructor argument
         id: LinearDecay
         init_value: 1.0

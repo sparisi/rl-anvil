@@ -16,7 +16,7 @@ agent:
   actor:
     id: NetworkActor
     distribution:
-      id: Gaussian
+      id: TanhGaussian
       n_expectation: 1
     pi:
       id: PolicyNetwork

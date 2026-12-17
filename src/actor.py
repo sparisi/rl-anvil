@@ -75,12 +75,13 @@ class Actor:
     def explore(self, obs, rng_generator, **kwargs):
         """
         Draw one action in one state from the policy, and return it with its
-        log-probability and the entropy of the policy.
+        log-probability and the entropy of the policy (see `entropy`).
         """
 
         x = self._x(obs)
         act = self._distribution.sample(x, rng_generator)
-        return act, self._distribution.log_prob(x, act), self._distribution.entropy(x)
+        entropy = -self._distribution.expectation(x, lambda a, log_p: log_p, rng_generator) / self.entropy_scale
+        return act, self._distribution.log_prob(x, act), entropy
 
     def greedy(self, obs, rng_generator, **kwargs):
         """
@@ -92,12 +93,15 @@ class Actor:
         zeros = np.zeros(np.shape(x)[:-1])
         return self._distribution.mode(x, rng_generator), zeros, zeros
 
-    def entropy(self, obs):
+    def entropy(self, obs, rng_generator):
         """
-        Return the entropy of the policy at the states `obs`. Vectorized.
+        Return the entropy -E_π[log π(a|s)] / `entropy_scale` of the policy at
+        the states `obs`, computed by the `expectation` of the distribution with
+        the generator `rng_generator`: exactly over all the actions, or from
+        drawn actions. Vectorized.
         """
 
-        return self._distribution.entropy(self._x(obs))
+        return -self._distribution.expectation(self._x(obs), lambda act, log_p: log_p, rng_generator) / self.entropy_scale
 
     def expectation(self, obs, fn, rng_generator):
         """

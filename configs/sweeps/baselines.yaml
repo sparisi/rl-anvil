@@ -1,3 +1,8 @@
+global_sweep:
+  agent.critic.approximator.loss.id:
+    - huber_loss
+    - mse_loss
+
 config_sweep:
   - environment:
       - gymnasium/cart_pole
@@ -17,3 +22,6 @@ config_sweep:
     algorithm:
       - ppo_gaussian
       - sac_gaussian
+    agent.actor.distribution.id:
+      - Gaussian
+      - TanhGaussian

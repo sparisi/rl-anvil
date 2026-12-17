@@ -219,12 +219,12 @@ class Algorithm:
     `expectation(obs, fn, rng_generator)`, the expectation
     E_π[fn(a, log π(a|s))] of a function fn of the actions and their
     log-probabilities, computed by the distribution of the actor with the
-    generator of the actions it draws;
-    `entropy(obs)` and `entropy_scale`; and `stats(obs)`. The entropy terms are
+    generator of the actions it draws; `entropy(obs, rng_generator)` and
+    `entropy_scale`; and `stats(obs)`. The entropy terms are
     α · log π(a|s) / `entropy_scale`. double_dqn_critic, expected_actor and the
     entropy samples of vtrace_critic with `alpha` > 0 read the values or
-    log-probabilities of all actions, which only distributions
-    over discrete actions have. reparam_actor needs retrace_critic and a
+    log-probabilities of all actions, which only distributions over discrete
+    actions have. reparam_actor needs retrace_critic and a
     distribution with reparameterized sampling (see NetworkActor.reparam_update).
     """
 
@@ -402,7 +402,7 @@ class Algorithm:
                     act = np.concatenate([act, np.tile(np.arange(n_actions), n)])
                 stats |= actor_stats | self.actor.update(obs, act, ratio, adv, weights)
             if self.target_entropy is not None:
-                entropy = self.actor.entropy(batch["obs"]).mean()
+                entropy = self.actor.entropy(batch["obs"], rng_generator).mean()
                 target = self.target_entropy * np.prod(self.critic.act_space.shape)
                 stats["entropy_post"] = entropy
                 log_alpha = np.log(self.alpha) - self.alpha_lrate * (entropy - target)

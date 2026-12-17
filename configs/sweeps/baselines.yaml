@@ -1,0 +1,19 @@
+config_sweep:
+  - environment:
+      - gymnasium/cart_pole
+      - gymnasium/lunar_lander
+      - gymnasium/acrobot
+    algorithm:
+      - dqn_eps_greedy
+      - ppo_softmax
+      - ppo_resmax
+      - sac_softmax
+      - sac_resmax
+
+  - environment:
+      - gymnasium/lunar_lander_continuous
+      - mujoco/reacher
+      - mujoco/half_cheetah
+    algorithm:
+      - ppo_gaussian
+      - sac_gaussian

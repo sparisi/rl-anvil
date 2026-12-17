@@ -10,7 +10,6 @@ agent:
     update_actor: expected_actor
     critic_warm_up: 1000
     alpha: 0.2
-    adv_lmbda: 0.95
   actor:
     id: NetworkActor
     distribution:

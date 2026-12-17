@@ -190,14 +190,28 @@ class Algorithm:
     as attributes that parametrize them.
 
     Available critic updates: double_dqn_critic, vtrace_critic, retrace_critic.
-    Retrace and V-trace also store the advantages of the actor in the batch before
-    the critic step, since this is needed for the policy update.
+    Each trains the critic toward its targets with trace factor `lmbda`.
     Available actor updates: clip_actor (as in PPO), expected_actor (as in SAC
     with discrete actions), reparam_actor (as in SAC with continuous actions).
     clip_actor and expected_actor return the samples of the step on the actor,
     which `update` extends with the entropy gradient when the critic is
     V-trace; reparam_actor takes the step itself and returns no samples. If
     None, no update is performed.
+
+    With `adv_lmbda` set, vtrace_critic and retrace_critic also store in the
+    batch the advantages `adv` of the executed actions: the V-trace or Retrace
+    target with trace factor `adv_lmbda` minus the baseline, computed from the
+    critic before its step, since the actor step follows the critic step. With
+    `adv_lmbda` None, they skip them. `lmbda` and `adv_lmbda` are the trace
+    factors of two different estimates: the target the critic is trained
+    toward, and the advantage of the executed action. Only clip_actor reads
+    the advantages: it takes a score-function step on the executed actions,
+    weighted by their advantages and importance ratios. expected_actor and
+    reparam_actor do not read them: they improve π against the critic,
+    maximizing E_{a∼π}[Q(s, a) - α · log π(a|s)] at every state of the batch
+    with the actions of π (all the actions, or actions drawn by
+    reparameterization), so the executed actions and their returns reach them
+    only through the critic, and they need no importance ratios.
 
     The updates use the actor through `log_prob(obs, act)`, the
     log-probabilities of given actions, or of all actions if `act` is None;
@@ -455,20 +469,21 @@ class Algorithm:
     def vtrace_critic(self, batch, replay_memory, rng_generator):
         """
         Store in the batch the V-trace advantages `adv` with trace factor
-        `adv_lmbda` of a V-critic, then take one step on the critic toward the
-        V-trace targets (Espeholt et al., 2018) with trace factor `lmbda` of its
-        target network.
+        `adv_lmbda` of a V-critic if `adv_lmbda` is not None, then take one
+        step on the critic toward the V-trace targets (Espeholt et al., 2018)
+        with trace factor `lmbda` of its target network.
 
         The trace factor of the advantages trades the variance of the policy
         gradient against the bias from the errors of the critic: with λ = 0 the
         advantage is the TD error of the critic, and with λ = 1 it is the
         sampled return minus the baseline.
 
-        The statistics include the batch means of the advantages `adv_mean`
-        and of V‾(s) - V(s) `baseline_shift`, where V‾ is the target network
-        and V the online critic that serves as the baseline of the advantages,
-        and the self-normalized importance-weighted mean of the advantages
-        Σ_i r_i · A_i / Σ_i r_i `adv_mean_pi`, with r_i = π(a_i|s_i) / μ(a_i|s_i).
+        The statistics include the batch mean of V‾(s) - V(s)
+        `baseline_shift`, where V‾ is the target network and V the online
+        critic that serves as the baseline of the advantages, and, with the
+        advantages, their batch mean `adv_mean` and their self-normalized
+        importance-weighted mean Σ_i r_i · A_i / Σ_i r_i `adv_mean_pi`, with
+        r_i = π(a_i|s_i) / μ(a_i|s_i).
         The weights r_i are computed as exp(log r_i - max_j log r_j), which
         gives the same mean without overflow.
         """
@@ -500,31 +515,32 @@ class Algorithm:
                 c,
             )
 
-        adv_target = target(self.critic, self.adv_lmbda)
         baseline = self.critic(obs).squeeze(-1)
+        stats = {"baseline_shift": (value - baseline).mean()}
 
-        # The advantage estimates Q(s_t, a_t) under π as r_t + γ v_{t+1}, where the
-        # V-trace target v_{t+1} is the off-policy corrected value of s_{t+1}:
-        #     A_t = r_t + γ (V_targ(s_{t+1}) + λ (v_{t+1} - V_targ(s_{t+1}))) - V(s_t)
-        # V_targ is the target network and V the online critic. The ratio of a_t
-        # weights the policy gradient instead.
-        cut = np.logical_or(batch["term"], batch["trunc"])
-        next_correction = np.zeros_like(adv_target)
-        next_correction[:, :-1] = (1.0 - cut[:, :-1]) * (adv_target[:, 1:] - value[:, 1:])
-        bootstrap_val = next_value * (1.0 - batch["term"])
-        batch["adv"] = batch["rwd"] + self.gamma * (bootstrap_val + self.adv_lmbda * next_correction) - baseline
+        if self.adv_lmbda is not None:
+            # The advantage estimates Q(s_t, a_t) under π as r_t + γ v_{t+1}, where the
+            # V-trace target v_{t+1} is the off-policy corrected value of s_{t+1}:
+            #     A_t = r_t + γ (V_targ(s_{t+1}) + λ (v_{t+1} - V_targ(s_{t+1}))) - V(s_t)
+            # V_targ is the target network and V the online critic. The ratio of a_t
+            # weights the policy gradient instead.
+            adv_target = target(self.critic, self.adv_lmbda)
+            cut = np.logical_or(batch["term"], batch["trunc"])
+            next_correction = np.zeros_like(adv_target)
+            next_correction[:, :-1] = (1.0 - cut[:, :-1]) * (adv_target[:, 1:] - value[:, 1:])
+            bootstrap_val = next_value * (1.0 - batch["term"])
+            batch["adv"] = batch["rwd"] + self.gamma * (bootstrap_val + self.adv_lmbda * next_correction) - baseline
+            is_weights = np.exp(batch["log_ratio"] - batch["log_ratio"].max())
+            stats |= {
+                "adv_mean": batch["adv"].mean(),
+                "adv_mean_pi": (is_weights * batch["adv"]).sum() / is_weights.sum(),
+            }
 
         targets = target(self.critic, self.lmbda)
 
         # Update priorities in PER (will skip if no PER).
         replay_memory.post_sampling(batch["idx"], np.abs(targets - value), batch["priority_key"])
-        is_weights = np.exp(batch["log_ratio"] - batch["log_ratio"].max())
-        stats = {
-            "explained_var": 1.0 - np.var(targets - value) / (np.var(targets) + 1e-8),
-            "baseline_shift": (value - baseline).mean(),
-            "adv_mean": batch["adv"].mean(),
-            "adv_mean_pi": (is_weights * batch["adv"]).sum() / is_weights.sum(),
-        }
+        stats["explained_var"] = 1.0 - np.var(targets - value) / (np.var(targets) + 1e-8)
 
         stats |= self.critic.update(
             obs,
@@ -538,15 +554,15 @@ class Algorithm:
 
     def retrace_critic(self, batch, replay_memory, rng_generator):
         """
-        Store in the batch the advantages `adv` of a Q-critic, then take one
-        step on the critic toward the soft Retrace targets (Munos et al., 2016)
-        with trace factor `lmbda` and the entropy bonus α · H(π(·|s)) (see
-        `update`). The advantage of an executed action a is
-        G(s, a) - α' · log π(a|s) - E_π[Q_α(s, a')], with α' = α /
-        `actor.entropy_scale` and Q_α(s, a) = Q(s, a) - α' · log π(a|s), where
-        G(s, a) is the Retrace target with trace factor `adv_lmbda`. The
-        expectations over the actions of π are
-        computed by `actor.expectation`. The statistics include the explained
+        Store in the batch the advantages `adv` of a Q-critic if `adv_lmbda` is
+        not None, then take one step on the critic toward the soft Retrace
+        targets (Munos et al., 2016) with trace factor `lmbda` and the entropy
+        bonus α · H(π(·|s)) (see `update`). The advantage of an executed action
+        a is G(s, a) - α' · log π(a|s) - E_π[Q_α(s, a')], with
+        α' = α / `actor.entropy_scale` and Q_α(s, a) = Q(s, a) - α' · log π(a|s),
+        where G(s, a) is the Retrace target with trace factor `adv_lmbda`. The
+        expectations over the actions of π are computed by
+        `actor.expectation`. The statistics include the explained
         variance `explained_var` of the Retrace targets with trace factor
         `lmbda` by the target network Q‾(s, a) of the executed actions before
         the step.
@@ -583,12 +599,13 @@ class Algorithm:
                 lmbda,
             )
 
-        baseline = self.actor.expectation(
-            batch["obs"],
-            lambda exp_act, log_p: self.critic(batch["obs"], exp_act) - alpha * log_p,
-            rng_generator,
-        )
-        batch["adv"] = target(self.critic, self.adv_lmbda) - alpha * batch["log_prob_act"] - baseline
+        if self.adv_lmbda is not None:
+            baseline = self.actor.expectation(
+                batch["obs"],
+                lambda exp_act, log_p: self.critic(batch["obs"], exp_act) - alpha * log_p,
+                rng_generator,
+            )
+            batch["adv"] = target(self.critic, self.adv_lmbda) - alpha * batch["log_prob_act"] - baseline
 
         targets = target(self.critic, self.lmbda)
         q_act = self.critic(batch["obs"], act, target=True)
@@ -620,7 +637,8 @@ class Algorithm:
         executed actions, and the weights of the transitions times
         min(ρ‾, π_prox / μ). Weights are zero where the clip is active, and
         ratios are zero there and where A = 0. The clip is evaluated on
-        log-ratios.
+        log-ratios. The advantages are stored by vtrace_critic or
+        retrace_critic when `adv_lmbda` is set (see the class).
 
         Decoupled PPO (Hilton et al., 2022) separates the behaviour policy μ,
         used for importance sampling, from the proximal policy π_prox, used for
@@ -692,7 +710,9 @@ class Algorithm:
         Q_α(s, a) - Σ_a π(a|s) · Q_α(s, a),
         Q_α(s, a) = Q(s, a) - α · log π(a|s) / `actor.entropy_scale`, of all
         actions of a Q critic: one sample per action, with ratio
-        n_actions · π(a|s). Discrete actions only.
+        n_actions · π(a|s). Discrete actions only. The advantages come from the
+        critic for all the actions, so the advantages `adv` of the batch are
+        not read (see the class).
         """
 
         n = batch["act"].size
@@ -717,8 +737,10 @@ class Algorithm:
         drawn from π as a differentiable function of the parameters of the
         actor (`actor.reparam_update`), Q the values of the online critic,
         differentiable in a (called with `with_gradient`), log π the
-        log-density, and w the prioritized-replay weights. Return its
-        statistics and None for the samples, since the step is already taken.
+        log-density, and w the prioritized-replay weights. The actions are
+        drawn from π, so the advantages `adv` of the batch are not read (see
+        the class). Return its statistics and None for the samples, since the
+        step is already taken.
         """
 
         n = batch["rwd"].size

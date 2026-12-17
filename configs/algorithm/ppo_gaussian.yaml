@@ -1,12 +1,43 @@
 # @package _global_
 
 defaults:
-  - ppo_softmax
+  - default
   - _self_
 
 agent:
   algorithm:
+    update_critic: vtrace_critic
+    update_actor: clip_actor
+    clip_eps: 0.2
+    dual_clip: 3.0
+    ratio_clip: True
+    normalize_advantages: True
+    rho_max: 1.0
+    c_max: 1.0
+    critic_warm_up: 1000
     alpha: 0.0
+    target_entropy: null
+    alpha_lrate: 0.001
+    adv_lmbda: 0.8
+  critic:
+    id: VNetwork
   actor:
+    id: NetworkActor
     distribution:
       id: Gaussian
+      n_expectation: 1
+    pi:
+      id: PolicyNetwork
+      optimizer_id: AdamW
+      normalization: LayerNorm
+      nonlinearity: LeakyReLU
+      loss:
+        id: nll_loss
+      maxout_layers: 4
+      dropout_p: 0.1
+      bias: False
+      device: cpu
+      hidden_size: 64
+      max_grad_norm: 1
+      lrate: 0.001
+      encoder: ${oc.select:agent.critic.approximator.encoder,null}

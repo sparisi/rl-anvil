@@ -39,3 +39,4 @@ agent:
       hidden_size: 64
       max_grad_norm: 1
       lrate: 0.001
+      encoder: ${oc.select:encoder,null}

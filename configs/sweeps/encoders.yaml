@@ -46,7 +46,7 @@ global_sweep:
     - gymnasium/pendulum_discrete
   algorithm:
     - dqn_eps_greedy
-  agent.critic.approximator.encoder.passthrough: null
+  encoder.passthrough: null
   agent.critic.approximator.dropout_p:
     - 0.0
     - 0.05
@@ -60,39 +60,39 @@ global_sweep:
 
 config_sweep:
   # config_sweep is parsed after global_sweep, so "null" here deletes v_max, normalization, ceneters_mode
-  - agent.critic.approximator.encoder: null
+  - encoder: null
 
-  - agent.critic.approximator.encoder.id: RawGridEncoder
-    agent.critic.approximator.encoder.grid_id:
+  - encoder.id: RawGridEncoder
+    encoder.grid_id:
       - FuzzyTileActivation
       - GaussianActivation
-    agent.critic.approximator.encoder.num_centers: 20
-    agent.critic.approximator.encoder.v_max: 3.0
-    agent.critic.approximator.encoder.normalization: null
-    agent.critic.approximator.encoder.centers_mode: learned
+    encoder.num_centers: 20
+    encoder.v_max: 3.0
+    encoder.normalization: null
+    encoder.centers_mode: learned
 
-  - agent.critic.approximator.encoder.id: MaxoutGridEncoder
-    agent.critic.approximator.encoder.grid_id:
+  - encoder.id: MaxoutGridEncoder
+    encoder.grid_id:
       - FuzzyTileActivation
       - GaussianActivation
-    agent.critic.approximator.encoder.num_centers: 8
-    agent.critic.approximator.encoder.hidden_size: 64
-    agent.critic.approximator.encoder.num_layers: 6
-    agent.critic.approximator.encoder.v_max: 3.0
-    agent.critic.approximator.encoder.normalization: null
-    agent.critic.approximator.encoder.centers_mode: learned
+    encoder.num_centers: 8
+    encoder.hidden_size: 64
+    encoder.num_layers: 6
+    encoder.v_max: 3.0
+    encoder.normalization: null
+    encoder.centers_mode: learned
 
-  - agent.critic.approximator.encoder.id: GridAggregationEncoder
-    agent.critic.approximator.encoder.grid_id:
+  - encoder.id: GridAggregationEncoder
+    encoder.grid_id:
       - FuzzyTileActivation
       - GaussianActivation
-    agent.critic.approximator.encoder.num_centers: 8
-    agent.critic.approximator.encoder.hidden_size: 16
-    agent.critic.approximator.encoder.num_layers: 6
-    agent.critic.approximator.encoder.v_max: 3.0
-    agent.critic.approximator.encoder.normalization: null
-    agent.critic.approximator.encoder.centers_mode: learned
-    agent.critic.approximator.encoder.aggregation_stats:
+    encoder.num_centers: 8
+    encoder.hidden_size: 16
+    encoder.num_layers: 6
+    encoder.v_max: 3.0
+    encoder.normalization: null
+    encoder.centers_mode: learned
+    encoder.aggregation_stats:
       - [mean, max]
       - [mean, max, std, min]
       - [raw]

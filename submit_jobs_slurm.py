@@ -187,8 +187,8 @@ Note:
     tuples, one per run. `hp_overrides` holds every Hydra override of the run,
     `environment` and `algorithm` included. For example:
         [
-            ({'environment': 'gymnasium/lunar_lander', 'algorithm': 'dqn_eps_greedy', 'agent.critic.approximator.encoder.grid_id': 'FuzzyTileActivation'}, [0, 1, 2]),
-            ({'environment': 'gymnasium/lunar_lander', 'algorithm': 'dqn_eps_greedy', 'agent.critic.approximator.encoder.grid_id': 'GaussianActivation'}, [0, 1, 2]),
+            ({'environment': 'gymnasium/lunar_lander', 'algorithm': 'dqn_eps_greedy', 'encoder.grid_id': 'FuzzyTileActivation'}, [0, 1, 2]),
+            ({'environment': 'gymnasium/lunar_lander', 'algorithm': 'dqn_eps_greedy', 'encoder.grid_id': 'GaussianActivation'}, [0, 1, 2]),
         ]
 
     This function is used as public entry point for other tools (e.g.,

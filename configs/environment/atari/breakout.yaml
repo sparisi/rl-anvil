@@ -20,6 +20,13 @@ experiment:
   training_steps: 1_000_000
   testing_episodes: 10
 
+encoder:
+  id: ConvEncoder
+  conv_channels: [32, 64, 64]
+  conv_kernels: [8, 4, 3]
+  conv_strides: [4, 2, 1]
+  bias: False
+
 agent:
   algorithm:
     batch_size: 512
@@ -27,9 +34,3 @@ agent:
     approximator:
       device: cpu
       hidden_size: 512
-      encoder:
-        id: ConvEncoder
-        conv_channels: [32, 64, 64]
-        conv_kernels: [8, 4, 3]
-        conv_strides: [4, 2, 1]
-        bias: False

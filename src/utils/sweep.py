@@ -10,13 +10,13 @@ Example:
     global_sweep:
       agent.critic.approximator.dropout_p: [0.0, 0.1]
       environment: [gymnasium/lunar_lander, gym_gridworlds/travel_field_small]
-      algorithm: [eps_greedy]
+      algorithm: [dqn_eps_greedy]
 
     config_sweep:
-      - agent.critic.approximator.encoder.id: [RawGridEncoder]
-        agent.critic.approximator.encoder.num_centers: [20]
-      - agent.critic.approximator.encoder.id: [MaxoutGridEncoder]
-        agent.critic.approximator.encoder.hidden_size: [16, 64]
+      - encoder.id: [RawGridEncoder]
+        encoder.num_centers: [20]
+      - encoder.id: [MaxoutGridEncoder]
+        encoder.hidden_size: [16, 64]
 
     Total configurations:
     - global_sweep: 2 x 2 x 1 = 4

@@ -12,18 +12,18 @@ experiment:
   training_steps: 300_000
   testing_episodes: 50
 
+encoder:
+  passthrough: [6, 7]  # last two obs are binary (leg contacts)
+  id: RawGridEncoder
+  grid_id: GaussianActivation
+  num_centers: 20
+  v_max: 3.0
+  centers_mode: learned
+
 agent:
   algorithm:
     normalize_observation: True
   critic:
-    approximator:
-      encoder:
-        passthrough: [6, 7]  # last two obs are binary (leg contacts)
-        id: RawGridEncoder
-        grid_id: GaussianActivation
-        num_centers: 20
-        v_max: 3.0
-        centers_mode: learned
     approximator_visit:
       encoder:
         id: RawGridEncoder

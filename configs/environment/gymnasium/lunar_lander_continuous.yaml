@@ -12,8 +12,5 @@ experiment:
   training_steps: 300_000
   testing_episodes: 50
 
-agent:
-  critic:
-    approximator:
-      encoder:
-        passthrough: [6, 7]
+encoder:
+  passthrough: [6, 7]

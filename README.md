@@ -181,8 +181,10 @@ starts from [`configs/algorithm/default.yaml`](configs/algorithm/default.yaml),
 the hyperparameters shared by all algorithms, and sets only what differs. The
 `algorithm` and `environment` files are declared with `# @package _global_`, so
 they can set keys anywhere in the configuration: an environment file can change
-the agent and the experiment once more, e.g., the encoder and the number of
-training steps for that environment.
+the agent and the experiment once more, e.g., the number of training steps for
+that environment. An environment file sets the observation encoder as the
+top-level key `encoder`, which the network of the critic and the network of the
+actor both read.
 
 The environment and the algorithm are the two most important groups, because
 runs and plots are grouped by them. A run records the composed configuration,

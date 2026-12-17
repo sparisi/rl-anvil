@@ -12,6 +12,15 @@ experiment:
   training_steps: 1_000_000
   testing_episodes: 10
 
+encoder:
+  id: ConvEncoder
+  conv_channels: [16, 32, 32]
+  conv_kernels: [3, 3, 3]
+  conv_strides: [1, 1, 1]
+  conv_paddings: [1, 1, 1]
+  adaptive_pool: True
+  bias: False
+
 agent:
   algorithm:
     gamma: 0.999
@@ -19,11 +28,3 @@ agent:
     approximator:
       device: cpu
       hidden_size: 128
-      encoder:
-        id: ConvEncoder
-        conv_channels: [16, 32, 32]
-        conv_kernels: [3, 3, 3]
-        conv_strides: [1, 1, 1]
-        conv_paddings: [1, 1, 1]
-        adaptive_pool: True
-        bias: False

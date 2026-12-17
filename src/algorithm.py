@@ -205,8 +205,9 @@ class Algorithm:
     `adv_lmbda` None, they skip them. `lmbda` and `adv_lmbda` are the trace
     factors of two different estimates: the target the critic is trained
     toward, and the advantage of the executed action. Only clip_actor reads
-    the advantages: it takes a score-function step on the executed actions,
-    weighted by their advantages and importance ratios. expected_actor and
+    the advantages, so it needs `adv_lmbda`: it takes a score-function step
+    on the executed actions, weighted by their advantages and importance
+    ratios. expected_actor and
     reparam_actor do not read them: they improve π against the critic,
     maximizing E_{a∼π}[Q(s, a) - α · log π(a|s)] at every state of the batch
     with the actions of π (all the actions, or actions drawn by
@@ -273,6 +274,8 @@ class Algorithm:
         assert self.target_entropy is None or self.alpha > 0.0, "target_entropy requires alpha > 0"
         if update_actor == "reparam_actor" and update_critic != "retrace_critic":
             raise ValueError("update_actor=reparam_actor needs update_critic=retrace_critic")
+        if update_actor == "clip_actor" and self.adv_lmbda is None:
+            raise ValueError("update_actor=clip_actor needs adv_lmbda")
         self._update_critic = getattr(self, update_critic)
         self._update_actor = None if update_actor is None else getattr(self, update_actor)
 

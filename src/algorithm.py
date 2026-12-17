@@ -297,7 +297,10 @@ class Algorithm:
         Return the value of the online critic at the single normalized
         observation `obs` under the online actor: V(s) with a V-critic, and
         E_π[Q(s, a)] with a Q-critic, computed by `actor.expectation` with the
-        generator `rng_generator`. The value has no entropy term.
+        generator `rng_generator`. The value has no entropy term at `obs`. A
+        soft Q-critic (retrace_critic with `alpha` > 0) includes in Q(s, a)
+        the entropy bonuses of the later states, while a V-critic trained by
+        vtrace_critic and a Q-critic trained by double_dqn_critic include none.
         """
 
         obs = np.asarray(obs)[None]

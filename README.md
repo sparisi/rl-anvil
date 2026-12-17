@@ -97,7 +97,9 @@ steps | train (γ) |      train |  test (γ) |       test |   sa_% |   sa_h |   
   and not) of the training (exploration) and testing (greedy) policy. Runs
   also report `value_start`, the critic's value of the first state of the
   training episodes under the policy, averaged over the same episodes as
-  `train (γ)`.
+  `train (γ)`. With a soft Q-critic (SAC with an entropy bonus), the value
+  includes the entropy bonuses of the later states, so it is not comparable
+  with the values of PPO and DQN.
 - The next four are coverage and entropy of the state-action and state-only spaces.
 - The next is the ε-value of the policy (linearly decaying in this example).
 - Then there are algorithm-specific statistics, averaged over all updates since

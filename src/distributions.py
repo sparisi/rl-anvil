@@ -10,6 +10,7 @@ expectation E_π[fn(a, log π(a))] of a function fn is computed by
 `expectation`, exactly over all the actions or estimated from drawn actions.
 """
 
+import gymnasium
 import numpy as np
 import torch
 from abc import ABC, abstractmethod
@@ -102,7 +103,8 @@ class Categorical(Distribution):
     randomly, and the entropy is normalized by the log of the number of entries.
     Expectations are exact: Σ_a π(a) · fn(a, log π(a)), with fn called once
     with `act` = None and the log-probabilities of all the entries, for the
-    values of all the entries.
+    values of all the entries. Entries with π(a) = 0 contribute 0, whatever
+    fn gives for log π(a) = -∞. The action space must be Discrete.
     """
 
     @abstractmethod
@@ -112,14 +114,21 @@ class Categorical(Distribution):
         """
 
     def n_outputs(self, act_space):
+        if not isinstance(act_space, gymnasium.spaces.Discrete):
+            raise ValueError(f"{type(self).__name__} needs a Discrete action space, got {type(act_space).__name__}.")
         return act_space.n
 
     def entropy_scale(self, act_space):
+        if not isinstance(act_space, gymnasium.spaces.Discrete):
+            raise ValueError(f"{type(self).__name__} needs a Discrete action space, got {type(act_space).__name__}.")
         return np.log(act_space.n)
 
     def expectation(self, x, fn, rng_generator):
         log_p = self._log_probs(x).numpy()
-        return (np.exp(log_p) * fn(None, log_p)).sum(-1)
+        p = np.exp(log_p)
+        with np.errstate(invalid="ignore"):
+            values = p * fn(None, log_p)
+        return np.where(p > 0.0, values, 0.0).sum(-1)
 
     def log_prob(self, x, act=None, with_gradient=False):
         """
@@ -272,7 +281,8 @@ class Gaussian(Distribution):
     `rsample` returns a = μ + σ · ε for the noise ε, differentiable in x.
     Expectations E_π[fn(a, log π(a))] are estimated by the mean of fn over
     `n_expectation` actions a drawn from π per state, with fn called once on
-    actions with a leading dimension of size `n_expectation`.
+    actions with a leading dimension of size `n_expectation`. The action space
+    must be a Box.
     """
 
     LOG_STD_MIN = -5.0
@@ -288,9 +298,13 @@ class Gaussian(Distribution):
         self.n_expectation = n_expectation
 
     def n_outputs(self, act_space):
+        if not isinstance(act_space, gymnasium.spaces.Box):
+            raise ValueError(f"{type(self).__name__} needs a Box action space, got {type(act_space).__name__}.")
         return 2 * act_space.shape[0]
 
     def entropy_scale(self, act_space):
+        if not isinstance(act_space, gymnasium.spaces.Box):
+            raise ValueError(f"{type(self).__name__} needs a Box action space, got {type(act_space).__name__}.")
         return 1.0
 
     def expectation(self, x, fn, rng_generator):

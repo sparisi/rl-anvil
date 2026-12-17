@@ -305,8 +305,8 @@ class Ensemble(Critic):
         Update one member chosen at random, or every member with `update_all`,
         and return the statistics of the update (averaged over the members
         with `update_all`), with the standard deviation of the members' values
-        on `obs` ("q_std") and the range of their mean over the outputs
-        ("q_range"), both averaged over the batch.
+        of `obs` and of the actions `act` of the update ("q_std"), averaged
+        over the batch.
         """
 
         if rng_generator is None:
@@ -324,12 +324,8 @@ class Ensemble(Critic):
             i = rng_generator.integers(self.n_critics)
             stats = self.critics[i].update(obs, *args, **kwargs)
 
-        values = np.stack([c(obs) for c in self.critics], axis=0)
-        mean = values.mean(axis=0)
-        return stats | {
-            "q_std": values.std(axis=0).mean(),
-            "q_range": (mean.max(axis=-1) - mean.min(axis=-1)).mean(),
-        }
+        values = np.stack([c(obs, kwargs.get("act")) for c in self.critics], axis=0)
+        return stats | {"q_std": values.std(axis=0).mean()}
 
     def post_update(self):
         for c in self.critics:

@@ -2,6 +2,7 @@ import traceback
 import subprocess
 import gymnasium
 import hydra
+import numpy as np
 from omegaconf import DictConfig, OmegaConf, open_dict
 import os
 from functools import partial
@@ -9,7 +10,6 @@ from rich import print
 import wandb
 
 from src.utils.id import prepare_run
-from src.utils.misc import cantor_pairing
 from src.wrappers import gym_wrappers
 from src.experiment import Experiment
 import src.actor
@@ -65,18 +65,20 @@ def _run(cfg: DictConfig) -> None:
             [partial(make_env, **test_overrides) for _ in range(cfg.experiment.testing_episodes)]
         )
 
-    # Make agent. The critic and the actor get different seeds, so that their
-    # networks start from different weights.
+    # Make agent. The critic and the actor get different seeds, drawn from
+    # np.random.SeedSequence(rng_seed), so that their networks start from
+    # different weights.
+    critic_seed, actor_seed = (int(s) for s in np.random.SeedSequence(cfg.experiment.rng_seed).generate_state(2))
     critic = getattr(src.critic, cfg.agent.critic.id)(
         env_train.observation_space,
         env_train.action_space,
         **cfg.agent.critic,
-        seed=cantor_pairing(cfg.experiment.rng_seed, 0),
+        seed=critic_seed,
     )
     actor = getattr(src.actor, cfg.agent.actor.id)(
         critic,
         **cfg.agent.actor,
-        seed=cantor_pairing(cfg.experiment.rng_seed, 1),
+        seed=actor_seed,
     )
     algorithm = getattr(src.algorithm, cfg.agent.algorithm.id)(actor, critic, **cfg.agent.algorithm)
 

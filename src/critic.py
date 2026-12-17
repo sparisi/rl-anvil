@@ -6,7 +6,6 @@ import gymnasium
 
 import src.approximator
 import src.parameter
-from src.utils.misc import cantor_pairing
 
 
 class Critic(ABC):
@@ -229,7 +228,8 @@ class Ensemble(Critic):
             update_all (bool): if True, each call to update() trains every
                 member on the batch, with its own networks. If False, it
                 trains one member chosen at random,
-            seed (int): seed of the members,
+            seed (int): seed from which the seeds of the members are drawn
+                (see `_member_seeds`),
         """
 
         self.update_all = update_all
@@ -247,10 +247,10 @@ class Ensemble(Critic):
             critic_cls(
                 obs_space,
                 act_space,
-                seed=cantor_pairing(seed, i) if seed is not None else None,
+                seed=member_seed,
                 **kwargs,
             )
-            for i in range(n_critics)
+            for member_seed in self._member_seeds(seed)
         ]
 
     def __getattr__(self, name):
@@ -348,9 +348,19 @@ class Ensemble(Critic):
             n_envs = np.shape(obs)[0] if np.ndim(obs) > len(self.obs_shape) else None
             self.episode_critic_idx = rng_generator.integers(self.n_critics, size=n_envs)
 
+    def _member_seeds(self, seed):
+        """
+        Return the seeds of the members, drawn from np.random.SeedSequence(seed),
+        or None for every member if `seed` is None.
+        """
+
+        if seed is None:
+            return [None] * self.n_critics
+        return [int(s) for s in np.random.SeedSequence(seed).generate_state(self.n_critics)]
+
     def reset(self, seed=None):
-        for i, c in enumerate(self.critics):
-            c.reset(seed=cantor_pairing(seed, i) if seed is not None else None)
+        for c, member_seed in zip(self.critics, self._member_seeds(seed)):
+            c.reset(seed=member_seed)
 
     def copy_from(self, source):
         self.n_critics = source.n_critics

@@ -1,0 +1,67 @@
+plots_rows_cols: [1, -1]
+legend_rows_cols: [2, -1]
+
+per_env_plot:
+  show: true
+  rows_cols: [1, -1]
+
+configs:
+  ppo_gaussian:
+    - algorithm: ppo_gaussian
+      agent.actor.distribution.id: Gaussian
+      agent.critic.approximator.loss.id: huber_loss
+      plot.label: "PPO Gaussian (Huber)"
+    - algorithm: ppo_gaussian
+      agent.actor.distribution.id: Gaussian
+      agent.critic.approximator.loss.id: mse_loss
+      plot.label: "PPO Gaussian (MSE)"
+  ppo_tanh_gaussian:
+    - algorithm: ppo_gaussian
+      agent.actor.distribution.id: TanhGaussian
+      agent.critic.approximator.loss.id: huber_loss
+      plot.label: "PPO TanhGaussian (Huber)"
+    - algorithm: ppo_gaussian
+      agent.actor.distribution.id: TanhGaussian
+      agent.critic.approximator.loss.id: mse_loss
+      plot.label: "PPO TanhGaussian (MSE)"
+  sac_gaussian:
+    - algorithm: sac_gaussian
+      agent.actor.distribution.id: Gaussian
+      agent.critic.approximator.loss.id: huber_loss
+      plot.label: "SAC Gaussian (Huber)"
+    - algorithm: sac_gaussian
+      agent.actor.distribution.id: Gaussian
+      agent.critic.approximator.loss.id: mse_loss
+      plot.label: "SAC Gaussian (MSE)"
+  sac_tanh_gaussian:
+    - algorithm: sac_gaussian
+      agent.actor.distribution.id: TanhGaussian
+      agent.critic.approximator.loss.id: huber_loss
+      plot.label: "SAC TanhGaussian (Huber)"
+    - algorithm: sac_gaussian
+      agent.actor.distribution.id: TanhGaussian
+      agent.critic.approximator.loss.id: mse_loss
+      plot.label: "SAC TanhGaussian (MSE)"
+
+group_labels:
+  ppo_gaussian: "PPO Gaussian"
+  ppo_tanh_gaussian: "PPO TanhGaussian"
+  sac_gaussian: "SAC Gaussian"
+  sac_tanh_gaussian: "SAC TanhGaussian"
+
+environments:
+  continuous:
+    gymnasium/lunar_lander_continuous:
+      label: "LunarLanderContinuous"
+      ylim:
+        test: [-400, 300]
+        train: [-400, 300]
+    mujoco/reacher:
+      label: "Reacher"
+    mujoco/half_cheetah:
+      label: "HalfCheetah"
+
+statistics:
+  test: "Test Return"
+  train: "Train Return"
+  entropy: "Entropy"

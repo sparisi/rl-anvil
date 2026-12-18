@@ -1,0 +1,76 @@
+plots_rows_cols: [1, -1]
+legend_rows_cols: [2, -1]
+
+per_env_plot:
+  show: true
+  rows_cols: [1, -1]
+
+configs:
+  dqn:
+    - algorithm: dqn_eps_greedy
+      agent.critic.approximator.loss.id: huber_loss
+      plot.label: "DQN (Huber)"
+    - algorithm: dqn_eps_greedy
+      agent.critic.approximator.loss.id: mse_loss
+      plot.label: "DQN (MSE)"
+  ppo_softmax:
+    - algorithm: ppo_softmax
+      agent.critic.approximator.loss.id: huber_loss
+      plot.label: "PPO Softmax (Huber)"
+    - algorithm: ppo_softmax
+      agent.critic.approximator.loss.id: mse_loss
+      plot.label: "PPO Softmax (MSE)"
+  ppo_resmax:
+    - algorithm: ppo_resmax
+      agent.critic.approximator.loss.id: huber_loss
+      plot.label: "PPO Resmax (Huber)"
+    - algorithm: ppo_resmax
+      agent.critic.approximator.loss.id: mse_loss
+      plot.label: "PPO Resmax (MSE)"
+  sac_softmax:
+    - algorithm: sac_softmax
+      agent.critic.approximator.loss.id: huber_loss
+      plot.label: "SAC Softmax (Huber)"
+    - algorithm: sac_softmax
+      agent.critic.approximator.loss.id: mse_loss
+      plot.label: "SAC Softmax (MSE)"
+  sac_resmax:
+    - algorithm: sac_resmax
+      agent.critic.approximator.loss.id: huber_loss
+      plot.label: "SAC Resmax (Huber)"
+    - algorithm: sac_resmax
+      agent.critic.approximator.loss.id: mse_loss
+      plot.label: "SAC Resmax (MSE)"
+
+group_labels:
+  dqn: "DQN"
+  ppo_softmax: "PPO Softmax"
+  ppo_resmax: "PPO Resmax"
+  sac_softmax: "SAC Softmax"
+  sac_resmax: "SAC Resmax"
+
+environments:
+  discrete:
+    gymnasium/cart_pole:
+      label: "CartPole"
+      ylim:
+        test: [0, 510]
+        train: [0, 510]
+        entropy: [0, 1.05]
+    gymnasium/acrobot:
+      label: "Acrobot"
+      ylim:
+        test: [-500, 0]
+        train: [-500, 0]
+        entropy: [0, 1.05]
+    gymnasium/lunar_lander:
+      label: "LunarLander"
+      ylim:
+        test: [-400, 300]
+        train: [-400, 300]
+        entropy: [0, 1.05]
+
+statistics:
+  test: "Test Return"
+  train: "Train Return"
+  entropy: "Normalized Entropy"

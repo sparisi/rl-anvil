@@ -2,6 +2,8 @@ global_sweep:
   agent.critic.approximator.loss.id:
     - huber_loss
     - mse_loss
+  agent.critic.approximator.dropout_p:
+    - 0.0
 
 config_sweep:
   - environment:
@@ -10,10 +12,18 @@ config_sweep:
       - gymnasium/acrobot
     algorithm:
       - dqn_eps_greedy
+
+  - environment:
+      - gymnasium/cart_pole
+      - gymnasium/lunar_lander
+      - gymnasium/acrobot
+    algorithm:
       - ppo_softmax
       - ppo_resmax
       - sac_softmax
       - sac_resmax
+    agent.actor.pi.dropout_p:
+      - 0.0
 
   - environment:
       - gymnasium/lunar_lander_continuous
@@ -25,3 +35,5 @@ config_sweep:
     agent.actor.distribution.id:
       - Gaussian
       - TanhGaussian
+    agent.actor.pi.dropout_p:
+      - 0.0

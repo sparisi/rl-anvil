@@ -15,8 +15,12 @@ agent:
     distribution:
       id: Resmax
       eps:
-        id: Constant
-        value: 1.0
+        id: LinearDecay
+        init_value: 1.0
+        end_value: 0.05
+        steps: ${experiment.training_steps}
+        constant_init_steps: ${experiment.warm_up}
+        constant_end_steps: ${experiment.cool_down}
     pi:
       id: PolicyNetwork
       optimizer_id: AdamW

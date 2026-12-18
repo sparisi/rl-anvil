@@ -24,6 +24,10 @@ config_sweep:
       - sac_resmax
     agent.actor.pi.dropout_p:
       - 0.0
+    agent.algorithm.target_entropy:
+      - 0.2
+      - 0.4
+      - 0.6
 
   - environment:
       - gymnasium/lunar_lander_continuous

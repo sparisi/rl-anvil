@@ -4,6 +4,8 @@ global_sweep:
     - mse_loss
   agent.critic.approximator.dropout_p:
     - 0.0
+  agent.algorithm.gamma:
+    - 0.999
 
 config_sweep:
   - environment:

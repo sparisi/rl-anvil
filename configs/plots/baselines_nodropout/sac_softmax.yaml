@@ -1,0 +1,87 @@
+plots_rows_cols: [1, -1]
+legend_rows_cols: [2, -1]
+
+per_env_plot:
+  show: true
+  rows_cols: [1, -1]
+
+configs:
+  huber:
+    - algorithm: sac_softmax
+      agent.critic.approximator.loss.id: huber_loss
+      agent.critic.approximator.dropout_p: 0.0
+      agent.actor.pi.dropout_p: 0.0
+      plot.label: "Huber, $\\alpha = 0.2$"
+    - algorithm: sac_softmax
+      agent.critic.approximator.loss.id: huber_loss
+      agent.critic.approximator.dropout_p: 0.0
+      agent.actor.pi.dropout_p: 0.0
+      agent.algorithm.target_entropy: 0.2
+      plot.label: "Huber, $\\bar{H} = 0.2$"
+    - algorithm: sac_softmax
+      agent.critic.approximator.loss.id: huber_loss
+      agent.critic.approximator.dropout_p: 0.0
+      agent.actor.pi.dropout_p: 0.0
+      agent.algorithm.target_entropy: 0.4
+      plot.label: "Huber, $\\bar{H} = 0.4$"
+    - algorithm: sac_softmax
+      agent.critic.approximator.loss.id: huber_loss
+      agent.critic.approximator.dropout_p: 0.0
+      agent.actor.pi.dropout_p: 0.0
+      agent.algorithm.target_entropy: 0.6
+      plot.label: "Huber, $\\bar{H} = 0.6$"
+  mse:
+    - algorithm: sac_softmax
+      agent.critic.approximator.loss.id: mse_loss
+      agent.critic.approximator.dropout_p: 0.0
+      agent.actor.pi.dropout_p: 0.0
+      plot.label: "MSE, $\\alpha = 0.2$"
+    - algorithm: sac_softmax
+      agent.critic.approximator.loss.id: mse_loss
+      agent.critic.approximator.dropout_p: 0.0
+      agent.actor.pi.dropout_p: 0.0
+      agent.algorithm.target_entropy: 0.2
+      plot.label: "MSE, $\\bar{H} = 0.2$"
+    - algorithm: sac_softmax
+      agent.critic.approximator.loss.id: mse_loss
+      agent.critic.approximator.dropout_p: 0.0
+      agent.actor.pi.dropout_p: 0.0
+      agent.algorithm.target_entropy: 0.4
+      plot.label: "MSE, $\\bar{H} = 0.4$"
+    - algorithm: sac_softmax
+      agent.critic.approximator.loss.id: mse_loss
+      agent.critic.approximator.dropout_p: 0.0
+      agent.actor.pi.dropout_p: 0.0
+      agent.algorithm.target_entropy: 0.6
+      plot.label: "MSE, $\\bar{H} = 0.6$"
+
+group_labels:
+  huber: "Huber"
+  mse: "MSE"
+
+environments:
+  discrete:
+    gymnasium/cart_pole:
+      label: "CartPole"
+      ylim:
+        test: [0, 510]
+        train: [0, 510]
+        entropy: [0, 1.05]
+    gymnasium/acrobot:
+      label: "Acrobot"
+      ylim:
+        test: [-500, 0]
+        train: [-500, 0]
+        entropy: [0, 1.05]
+    gymnasium/lunar_lander:
+      label: "LunarLander"
+      ylim:
+        test: [-50, 280]
+        train: [-50, 280]
+        entropy: [0, 1.05]
+
+statistics:
+  test: "Test Return"
+  train: "Train Return"
+  entropy: "Normalized Entropy"
+  alpha: "$\\alpha$"

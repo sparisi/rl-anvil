@@ -179,8 +179,11 @@ Job Limit and Automatic Submission
     Alternatively, pass --submit_limit_wait=<minutes> to keep the script running:
     when the limit is reached, or SLURM rejects a submission for it, the script
     sleeps that many minutes, counts the queued jobs again, and resumes
-    submitting if job slots are free. It runs until every job is submitted or a
-    submission fails for another reason, so run it inside tmux, for example
+    submitting if job slots are free. A rejection of the first submission after
+    a count stops the script: the count is seconds old, so the likely cause is
+    max_submit_jobs above the cluster's limit. The script runs until every job
+    is submitted or a submission fails for another reason, so run it inside
+    tmux, for example
 
         tmux new -s jobs_submit
         python submit_jobs_slurm.py [...] --skip_duplicates --submit_limit_wait=30
@@ -439,7 +442,8 @@ def submit_jobs(
     count the queued jobs, the submission stops, or, with `submit_limit_wait`
     set, sleeps `submit_limit_wait` minutes, counts the queued jobs again, and
     repeats until a slot is free. With `submit_limit_wait` set, a submission
-    that SLURM rejects for the submit limit is retried the same way.
+    that SLURM rejects for the submit limit is retried the same way, except the
+    first submission after a count, whose rejection stops the submission.
     `submit_limit_wait` requires `max_submit_jobs` in the cluster settings.
     """
 
@@ -447,7 +451,9 @@ def submit_jobs(
     max_submit_jobs = settings.get("max_submit_jobs")
     if submit_limit_wait is not None:
         if max_submit_jobs is None:
-            raise SystemExit(f"--submit_limit_wait needs max_submit_jobs in {SLURM_CONFIG_DIR}/{cluster}.yaml")
+            raise SystemExit(
+                f"--submit_limit_wait needs max_submit_jobs in {SLURM_CONFIG_DIR}/{cluster}.yaml"
+            )
         if submit_limit_wait <= 0:
             raise SystemExit("--submit_limit_wait must be > 0 minutes")
     if cuda and settings.get("gres") is None:
@@ -486,15 +492,6 @@ def submit_jobs(
                 "Nothing submitted: squeue could not be queried, so pending and "
                 "running seeds cannot be skipped."
             )
-
-    # Count the queued jobs if max_submit_jobs is set, and again after each
-    # --submit_limit_wait sleep. Between counts, jobs this call submits are added
-    # through `submitted_since_count`, since squeue may not list a job right after
-    # its submission. Jobs submitted by anything else after a count are not counted.
-    # A count of None (squeue unreachable, or a submission rejected by the limit)
-    # leaves no free slot.
-    base_queued_jobs = queued_job_count() if max_submit_jobs is not None else 0
-    submitted_since_count = 0
 
     skipped_configs = 0
     skipped_queued_seeds = 0
@@ -571,6 +568,15 @@ def submit_jobs(
 
     tot_jobs = len(arrays)
     submitted = 0
+
+    # Count the queued jobs if max_submit_jobs is set, right before the first
+    # submission, and again after each --submit_limit_wait sleep. Between counts,
+    # jobs this call submits are added through `submitted_since_count`, since
+    # squeue may not list a job right after its submission. Jobs submitted by
+    # anything else after a count are not counted. A count of None (squeue
+    # unreachable, or a submission rejected by the limit) leaves no free slot.
+    base_queued_jobs = queued_job_count() if max_submit_jobs is not None else 0
+    submitted_since_count = 0
 
     try:
         for job_idx, (hp_overrides, config_overrides, config_id, chunks) in enumerate(arrays, 1):
@@ -658,7 +664,10 @@ def submit_jobs(
                     if base_queued_jobs is None:
                         available_submit_slots = 0
                     else:
-                        available_submit_slots = max(max_submit_jobs - base_queued_jobs - submitted_since_count, 0)
+                        available_submit_slots = max(
+                            max_submit_jobs - base_queued_jobs - submitted_since_count,
+                            0,
+                        )
                     while available_submit_slots == 0 and submit_limit_wait is not None:
                         print(
                             f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] No submit slots available "
@@ -673,7 +682,10 @@ def submit_jobs(
                             available_submit_slots = max(max_submit_jobs - base_queued_jobs, 0)
                     if available_submit_slots == 0:
                         if base_queued_jobs is None:
-                            reason = "squeue could not be queried, so free submit slots cannot be counted"
+                            reason = (
+                                "squeue could not be queried, so free submit slots cannot "
+                                "be counted"
+                            )
                         else:
                             reason = f"no submit slots available (MaxSubmitJobs={max_submit_jobs})"
                         raise SystemExit(
@@ -697,9 +709,14 @@ def submit_jobs(
                     jobs_out = executor.map_array(run_sweep, batch)
                 except Exception as exc:
                     msg = str(exc)
-                    if submit_limit_wait is not None and "MaxSubmitJob" in msg:
+                    limit_hit = "MaxSubmitJob" in msg
+                    if submit_limit_wait is not None and limit_hit and submitted_since_count > 0:
                         # The queue holds more jobs than counted. An unknown count
                         # makes the slot check above wait, then count again.
+                        # A rejection of the first submission after a count stops
+                        # below instead: the count is seconds old, so the likely
+                        # cause is max_submit_jobs above the cluster's limit, which
+                        # no wait frees.
                         print(
                             f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] Submission of {name} "
                             f"rejected by the submit limit: {msg}",
@@ -713,6 +730,13 @@ def submit_jobs(
                                 "and jobs submitted after the queue was counted take slots too. "
                                 "Pass --submit_limit_wait to wait for free slots, or raise "
                                 "--seeds_per_chunk to use fewer.")
+                        if limit_hit and max_submit_jobs is not None and submitted_since_count == 0:
+                            hint += (
+                                "\nThis was the first submission after the queue was "
+                                f"counted: max_submit_jobs={max_submit_jobs} in "
+                                f"{SLURM_CONFIG_DIR}/{cluster}.yaml may be above the "
+                                "cluster's limit."
+                            )
                     raise SystemExit(
                         f"Submission of {name} failed: {msg}{hint}\n"
                         f"{submitted} array element(s) went out before this point and "
@@ -769,7 +793,8 @@ if __name__ == "__main__":
         help="When max_submit_jobs leaves no submit slot, squeue cannot count the "
              "queued jobs, or SLURM rejects a submission for the submit limit, "
              "sleep MINUTES, count the queued jobs again, and resume submitting "
-             "once slots are free. Default: stop at the limit.")
+             "once slots are free. A rejection of the first submission after a "
+             "count stops the script. Default: stop at the limit.")
     args = parser.parse_args()
 
     seeds = parse_seeds(args.seeds)

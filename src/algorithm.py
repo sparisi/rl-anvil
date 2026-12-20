@@ -294,14 +294,19 @@ class Algorithm:
             return self.running_obs.normalize(obs)
         return obs
 
-    def normalize_adv(self, adv):
+    def normalize_adv(self, adv, mean_subtraction=True, std_division=True):
         """
-        Return the advantages normalized to (A - mean(A)) / (std(A) + 1e-8)
-        with `normalize_advantages`, or unchanged without it.
+        Return the advantages normalized with `normalize_advantages`, or
+        unchanged without it. The normalization subtracts mean(A) if
+        `mean_subtraction` and divides by std(A) + 1e-8 if `std_division`, so
+        with both it is (A - mean(A)) / (std(A) + 1e-8).
         """
 
         if getattr(self, "normalize_advantages", False):
-            return (adv - adv.mean()) / (adv.std() + 1e-8)
+            if mean_subtraction:
+                adv = adv - adv.mean()
+            if std_division:
+                adv = adv / (adv.std() + 1e-8)
         return adv
 
     def state_value(self, obs, rng_generator):
@@ -728,8 +733,10 @@ class Algorithm:
         actions of a Q critic: one sample per action, with ratio
         n_actions · π(a|s). Discrete actions only. The advantages come from the
         critic for all the actions, so the advantages `adv` of the batch are
-        not read (see the class). They are passed through `normalize_adv`
-        before the samples are built.
+        not read (see the class). They are passed through `normalize_adv` with
+        `mean_subtraction` False before the samples are built: their π-weighted
+        mean is already zero at every state, so they are only divided by their
+        standard deviation.
         """
 
         n = batch["act"].size
@@ -738,7 +745,10 @@ class Algorithm:
         n_actions = log_probs.shape[-1]
         weights = np.broadcast_to(batch.get("weights", 1.0), batch["act"].shape).reshape(n)
         q = self.critic(batch["obs"]).reshape(n, -1) - self.alpha * log_probs / self.actor.entropy_scale
-        adv = self.normalize_adv(q - (np.exp(log_probs) * q).sum(-1, keepdims=True))
+        adv = self.normalize_adv(
+            q - (np.exp(log_probs) * q).sum(-1, keepdims=True),
+            mean_subtraction=False,
+        )
         return {}, (
             np.repeat(obs, n_actions, axis=0),
             np.tile(np.arange(n_actions), n),

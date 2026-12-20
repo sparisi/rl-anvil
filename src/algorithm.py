@@ -212,7 +212,9 @@ class Algorithm:
     maximizing E_{a∼π}[Q(s, a) - α · log π(a|s)] at every state of the batch
     with the actions of π (all the actions, or actions drawn by
     reparameterization), so the executed actions and their returns reach them
-    only through the critic, and they need no importance ratios.
+    only through the critic, and they need no importance ratios. An actor
+    update normalizes its advantages with `normalize_adv`, which applies
+    `normalize_advantages`, before using them.
 
     The updates use the actor through `log_prob(obs, act)`, the
     log-probabilities of given actions, or of all actions if `act` is None;
@@ -291,6 +293,16 @@ class Algorithm:
         if self.normalize_observation:
             return self.running_obs.normalize(obs)
         return obs
+
+    def normalize_adv(self, adv):
+        """
+        Return the advantages normalized to (A - mean(A)) / (std(A) + 1e-8)
+        with `normalize_advantages`, or unchanged without it.
+        """
+
+        if getattr(self, "normalize_advantages", False):
+            return (adv - adv.mean()) / (adv.std() + 1e-8)
+        return adv
 
     def state_value(self, obs, rng_generator):
         """
@@ -657,9 +669,8 @@ class Algorithm:
         the actor (PPO-EWMA). The truncation at ρ‾ follows V-trace (Espeholt et
         al., 2018).
 
-        With `normalize_advantages`, the advantages of the batch are first
-        normalized to (A - mean(A)) / (std(A) + 1e-8), and the clip, the
-        samples and the statistics use the normalized advantages.
+        The advantages are first passed through `normalize_adv`, and the clip,
+        the samples and the statistics use its output.
         """
 
         n = batch["rwd"].size
@@ -667,8 +678,7 @@ class Algorithm:
             batch[k].reshape(n, *batch[k].shape[2:])
             for k in ("obs", "act", "adv", "log_prob_act", "log_prob")
         ]
-        if getattr(self, "normalize_advantages", False):
-            adv = (adv - adv.mean()) / (adv.std() + 1e-8)
+        adv = self.normalize_adv(adv)
         weights = np.broadcast_to(batch.get("weights", 1.0), batch["rwd"].shape).reshape(n)
 
         # Log-ratio log(π / π_prox) of the executed actions, with the target
@@ -718,7 +728,8 @@ class Algorithm:
         actions of a Q critic: one sample per action, with ratio
         n_actions · π(a|s). Discrete actions only. The advantages come from the
         critic for all the actions, so the advantages `adv` of the batch are
-        not read (see the class).
+        not read (see the class). They are passed through `normalize_adv`
+        before the samples are built.
         """
 
         n = batch["act"].size
@@ -727,7 +738,7 @@ class Algorithm:
         n_actions = log_probs.shape[-1]
         weights = np.broadcast_to(batch.get("weights", 1.0), batch["act"].shape).reshape(n)
         q = self.critic(batch["obs"]).reshape(n, -1) - self.alpha * log_probs / self.actor.entropy_scale
-        adv = q - (np.exp(log_probs) * q).sum(-1, keepdims=True)
+        adv = self.normalize_adv(q - (np.exp(log_probs) * q).sum(-1, keepdims=True))
         return {}, (
             np.repeat(obs, n_actions, axis=0),
             np.tile(np.arange(n_actions), n),

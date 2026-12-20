@@ -333,7 +333,7 @@ Then, there are two default scripts to visualize the results (both save files un
 **<ins>Interactive.</ins>** Generate interactive curve plots or heatmaps, where
 you can select the statistic to display, the seeds, switch scale, zoom in/out, ...
 ```
-python interactive_curves.py -f data_example --sweep=example -v --stats train test loss
+python interactive_curves.py -f data_example --sweep=example -v --stats train test loss --with_seeds
 python interactive_heatmaps.py -f data_example --sweep=example -v --progression_step=0.1
 ```
 
@@ -342,7 +342,8 @@ python interactive_heatmaps.py -f data_example --sweep=example -v --progression_
   <img src="assets/example_interactive_heatmaps.gif" width="670" alt="Example Interactive Heatmaps">
 </p>
 
-> These files grow with the size of the sweep and the number of statistics displayed.
+> These files grow with the size of the sweep and the number of statistics displayed,
+especially with the `--with_seeds` options.
 
 **<ins>Customized Plots.</ins>** Aggregate results with custom labels, axes limits,
 colors, filtered configurations, ... Customizations are defined in [`configs/plots/`](configs/plots).

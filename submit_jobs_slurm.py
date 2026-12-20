@@ -732,10 +732,13 @@ def submit_jobs(
                         continue
                     hint = ""
                     if "AssocMaxSubmitJobLimit" in msg or "QOSMax" in msg or "violates" in msg:
-                        hint = ("\nSubmit limit hit. SLURM counts array elements individually, "
-                                "and jobs submitted after the queue was counted take slots too. "
-                                "Pass --submit_limit_wait to wait for free slots, or raise "
-                                "--seeds_per_chunk to use fewer.")
+                        hint = (
+                            "\nSubmit limit hit. SLURM counts array elements individually, "
+                            "and jobs submitted after the queue was counted take slots too. "
+                            "Raise --seeds_per_chunk to use fewer."
+                        )
+                        if submit_limit_wait is None:
+                            hint += " Pass --submit_limit_wait to wait for free slots."
                         if limit_hit and max_submit_jobs is not None and submitted_since_count == 0:
                             hint += (
                                 "\nThis was the first submission after the queue was "

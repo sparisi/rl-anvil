@@ -334,7 +334,7 @@ python interactive_heatmaps.py -f data_example --sweep=example -v --progression_
 </p>
 
 > These files grow with the size of the sweep and the number of statistics displayed,
-especially with the `--with_seeds` options.
+especially with the `--with_seeds` option.
 
 **<ins>Customized Plots.</ins>** Aggregate results with custom labels, axes limits,
 colors, filtered configurations, ... Customizations are defined in [`configs/plots/`](configs/plots).

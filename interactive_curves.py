@@ -4,9 +4,9 @@ Writes <folder>/plots/<sweep>_curves.html: a self-contained Vega-Lite page with 
 tab per environment and, inside a tab, a nested grid of subplots. The page loads
 Vega, Vega-Lite and Vega-Embed from a CDN, so opening it needs internet access.
 
-Within a tab there is a dropdown per curve hyperparameter and per statistic, plus
-one for the seed -- "(all)" is the mean and its confidence band, a single seed is
-that run's own curve.
+Within a tab there is a dropdown per curve hyperparameter and per statistic.
+Under --with_seeds there is one more for the seed -- "(all)" is the mean and its
+confidence band, a single seed is that run's own curve.
 
 "Show" picks what a subplot draws:
 
@@ -94,6 +94,9 @@ goes through Hydra, so this script needs hydra installed and CONFIG_DIR readable
 generating very large HTML files.
 
 --include and --exclude to further filter configurations.
+
+--with_seeds to add the per-seed curves, which multiply the page's data points
+by about the number of seeds.
 
 Example
 
@@ -209,6 +212,11 @@ parser.add_argument(
     help="Draw the violins, quartiles, medians and dots of the violin modes and "
          "the parameters tab over every run, a dot per run.",
 )
+parser.add_argument(
+    "--with_seeds",
+    action="store_true",
+    help="Add the per-seed curves and the seed dropdown.",
+)
 parser.add_argument("-v", "--verbose", action="store_true")
 args = parser.parse_args()
 
@@ -301,7 +309,7 @@ def iter_curves(cell):
 def rows_of(frame, stat):
     """The rows one curve contributes and the seeds behind them, as
     `(rows, seeds)`: mean/CI through the same ci_bounds the figures use, one raw
-    value per (seed, x), and one area for the bars.
+    value per (seed, x) under --with_seeds, and one area for the bars.
 
     `seeds` is what actually became a curve, which is not what the frame holds:
     series_of drops a seed recorded twice and one whose curve has no finite
@@ -336,7 +344,7 @@ def rows_of(frame, stat):
         rows += iqm_rows(series, x)
     # `_run` is the column a run came from: two configurations of one curve can
     # share a seed number, and each run is drawn and smoothed as its own line.
-    for j, seed in enumerate(seeds):
+    for j, seed in enumerate(seeds if args.with_seeds else []):
         seed_id = int(seed) if seed is not None and pd.notna(seed) else None
         rows += [
             {
@@ -1822,18 +1830,17 @@ def build_spec(
         return ["(all)" if o == "All" else str(o) for o in options]
 
     seed_options = ["All"] + seeds
-    params = [{
-        "name": "p_seed",
-        "value": "All",
-        # 'All' is every seed at once, which is the mean and its confidence band;
-        # one seed is that run's own curve.
-        "bind": {
+    # 'All' is every seed at once, which is the mean and its confidence band; one
+    # seed is that run's own curve. Without --with_seeds the parameter stays at
+    # 'All' with no dropdown, since the filters read it.
+    params = [{"name": "p_seed", "value": "All"}]
+    if args.with_seeds:
+        params[0]["bind"] = {
             "input": "select",
             "options": seed_options,
             "labels": labeled(seed_options),
             "name": "Seed: ",
-        },
-    }]
+        }
     terms = []
     for field, name in filter_fields:
         options = sorted(long_df[field].dropna().unique().tolist(), key=str)

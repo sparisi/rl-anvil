@@ -332,7 +332,7 @@ def queued_job_count():
     MaxSubmitJobs counts them, and no state filter is applied, so every job
     still holding a submit slot is included.
 
-    Returns 0 if squeue cannot be reached, with a warning.
+    Returns None if squeue cannot be reached, with a warning.
     """
     user = os.environ.get("USER") or getpass.getuser()
     try:
@@ -342,7 +342,7 @@ def queued_job_count():
         ).stdout
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"WARNING: could not query squeue ({exc}); cannot count queued jobs")
-        return 0
+        return None
     return sum(1 for line in out.splitlines() if line.strip())
 
 

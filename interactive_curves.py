@@ -344,18 +344,19 @@ def rows_of(frame, stat):
         rows += iqm_rows(series, x)
     # `_run` is the column a run came from: two configurations of one curve can
     # share a seed number, and each run is drawn and smoothed as its own line.
-    for j, seed in enumerate(seeds if args.with_seeds else []):
-        seed_id = int(seed) if seed is not None and pd.notna(seed) else None
-        rows += [
-            {
-                "x": float(x[i]),
-                "value": float(v),
-                "seed": seed_id,
-                "_run": j,
-                "_kind": "seed",
-            }
-            for i, v in enumerate(series.iloc[:, j]) if pd.notna(v)
-        ]
+    if args.with_seeds:
+        for j, seed in enumerate(seeds):
+            seed_id = int(seed) if seed is not None and pd.notna(seed) else None
+            rows += [
+                {
+                    "x": float(x[i]),
+                    "value": float(v),
+                    "seed": seed_id,
+                    "_run": j,
+                    "_kind": "seed",
+                }
+                for i, v in enumerate(series.iloc[:, j]) if pd.notna(v)
+            ]
     # Scored once and used twice: the bar is the average of these, and the violin
     # is their density.
     scores = scores_of(series, x)

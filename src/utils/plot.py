@@ -42,6 +42,7 @@ from src.utils.matching import (
     is_null,
     native,
     null_mask,
+    select_rows,
     split_config_label,
     value_str,
 )
@@ -1980,9 +1981,8 @@ class SweepLayout:
         self._curve_axes = None
 
     def entry_rows(self, i, entry):
-        """The rows whose whole configuration `entry` composes (see
-        composed_sweep_mask), across every environment, not only the one being
-        laid out.
+        """The rows `entry` selects across every environment, not only the one
+        being laid out.
 
         The values an axis takes are read from here, so the same axis has the
         same rows and columns in every grid. They are read from this entry's rows
@@ -1993,8 +1993,7 @@ class SweepLayout:
         this slice depends on the entry alone."""
 
         if i not in self._entry_rows:
-            mask, _ = composed_sweep_mask(self.df, [entry], self.global_sweep)
-            self._entry_rows[i] = self.df[mask]
+            self._entry_rows[i] = self.df[select_rows(self.df, entry)[0]]
         return self._entry_rows[i]
 
     def blocks(self, df_env):
@@ -2006,12 +2005,7 @@ class SweepLayout:
         figure. They are empty under `curves=False`.
 
         An axis is what the sweep DECLARES, not what the data happens to hold: a
-        declared value with no runs still gets its row, column or curve.
-
-        A block holds the runs whose whole configuration its entry composes (see
-        composed_sweep_mask), so a run agreeing with an entry on the keys the
-        entry declares, but set apart by a key another entry declares, stays out
-        of it. A configuration two entries both compose is in both blocks."""
+        declared value with no runs still gets its row, column or curve."""
 
         # The environment separates figures and the seed is the confidence band,
         # so neither can be a row, a column or a curve within one figure.
@@ -2044,7 +2038,12 @@ class SweepLayout:
         blocks = []
         matched = pd.Series(False, index=df_env.index)
         for i, entry in enumerate(self.sweep):
-            mask, _ = composed_sweep_mask(df_env, [entry], self.global_sweep)
+            mask, unconstrained = select_rows(df_env, entry)
+            if unconstrained:
+                print(
+                    f"WARNING: sweep entry {i + 1} keys not in the data, "
+                    f"not used to select its rows: {unconstrained}"
+                )
             sub = df_env[mask]
             matched |= mask
             if sub.empty:

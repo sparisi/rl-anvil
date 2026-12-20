@@ -212,9 +212,8 @@ class Algorithm:
     maximizing E_{a∼π}[Q(s, a) - α · log π(a|s)] at every state of the batch
     with the actions of π (all the actions, or actions drawn by
     reparameterization), so the executed actions and their returns reach them
-    only through the critic, and they need no importance ratios. An actor
-    update normalizes its advantages with `normalize_adv`, which applies
-    `normalize_advantages`, before using them.
+    only through the critic, and they need no importance ratios. Actor updates
+    that use advantages normalize them with `normalize_adv`.
 
     The updates use the actor through `log_prob(obs, act)`, the
     log-probabilities of given actions, or of all actions if `act` is None;
@@ -294,20 +293,21 @@ class Algorithm:
             return self.running_obs.normalize(obs)
         return obs
 
-    def normalize_adv(self, adv, mean_subtraction=True, std_division=True):
+    def normalize_adv(self, adv, prob=None):
         """
         Return the advantages normalized with `normalize_advantages`, or
-        unchanged without it. The normalization subtracts mean(A) if
-        `mean_subtraction` and divides by std(A) + 1e-8 if `std_division`, so
-        with both it is (A - mean(A)) / (std(A) + 1e-8).
+        unchanged without it. Without `prob`, they are normalized to
+        (A - mean(A)) / (std(A) + 1e-8). With `prob`, the probabilities of
+        their actions under the policy, of the same shape with the actions on
+        the last axis, they are divided by sqrt(mean_s Σ_a π(a|s) · A(s, a)²)
+        + 1e-8, their root mean square under the policy, and not centered.
         """
 
-        if getattr(self, "normalize_advantages", False):
-            if mean_subtraction:
-                adv = adv - adv.mean()
-            if std_division:
-                adv = adv / (adv.std() + 1e-8)
-        return adv
+        if not getattr(self, "normalize_advantages", False):
+            return adv
+        if prob is None:
+            return (adv - adv.mean()) / (adv.std() + 1e-8)
+        return adv / (np.sqrt((prob * adv**2).sum(-1).mean()) + 1e-8)
 
     def state_value(self, obs, rng_generator):
         """
@@ -734,9 +734,8 @@ class Algorithm:
         n_actions · π(a|s). Discrete actions only. The advantages come from the
         critic for all the actions, so the advantages `adv` of the batch are
         not read (see the class). They are passed through `normalize_adv` with
-        `mean_subtraction` False before the samples are built: their π-weighted
-        mean is already zero at every state, so they are only divided by their
-        standard deviation.
+        their probabilities under π: their π-weighted mean is already zero at
+        every state, so they are only divided by their root mean square under π.
         """
 
         n = batch["act"].size
@@ -747,7 +746,7 @@ class Algorithm:
         q = self.critic(batch["obs"]).reshape(n, -1) - self.alpha * log_probs / self.actor.entropy_scale
         adv = self.normalize_adv(
             q - (np.exp(log_probs) * q).sum(-1, keepdims=True),
-            mean_subtraction=False,
+            prob=np.exp(log_probs),
         )
         return {}, (
             np.repeat(obs, n_actions, axis=0),

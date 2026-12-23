@@ -1,5 +1,16 @@
 # @package _global_
 
+# max_submit_jobs and max_running_per_array are the MaxSubmit and MaxJobs
+# columns printed by:
+#
+#   sacctmgr show assoc user=$USER format=account%30,partition%20,maxjobs,maxsubmit
+#
+# An empty column means no limit is set, and the key is null.
+#
+# max_elements_per_array is the MaxArraySize value printed by:
+#
+#   scontrol show config | grep -i MaxArraySize
+
 slurm:
   scratch_dir: "/scratch/project_2019621"
   venv_dir: "/projappl/project_2019621/rl_anvil"
@@ -9,8 +20,8 @@ slurm:
   hydra_out_dir: "hydra_out"
   wandb_out_dir: "wandb_out"
   max_timeout: 4320  # in minutes (this is 3 days)
-  max_submit_jobs: 200  # sacctmgr show assoc user=$USER format=account%30,partition%20,maxjobs,maxsubmit -> MaxSubmit
-  max_running_per_array: 100  # sacctmgr show assoc user=$USER format=account%30,partition%20,maxjobs,maxsubmit -> MaxJobs
-  max_elements_per_array: 1001  # scontrol show config | grep -i MaxArraySize
+  max_submit_jobs: 200
+  max_running_per_array: 100
+  max_elements_per_array: 1001
   partition: null  # if null, default partition will be used
   gres: null

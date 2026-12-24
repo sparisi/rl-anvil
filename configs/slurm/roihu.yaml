@@ -5,7 +5,8 @@
 #
 #   sacctmgr show assoc user=$USER format=account%30,partition%20,maxjobs,maxsubmit
 #
-# An empty column means no limit is set, and the key is null.
+# An empty column means no association limit is set, and the key is null; a QOS
+# limit (sacctmgr show qos) can still apply.
 #
 # max_elements_per_array is the MaxArraySize value printed by:
 #

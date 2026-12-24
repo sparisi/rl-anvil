@@ -67,11 +67,11 @@
 #
 #   Each row prints as soon as its job has been read. The job column is sized
 #   to the longest id given. The steps and time columns have fixed widths that
-#   fit a finished run of up to seven-digit training_steps under a wallclock
-#   limit of less than ten days; a wider cell shifts the rest of its own row to
-#   the right. While a job is read, a bar on stderr shows how many of the jobs
-#   given have been inspected and which one is being read; each row erases it
-#   before printing. The bar is drawn only when stderr is a terminal.
+#   fit a finished run of up to seven-digit training_steps; a wider cell shifts
+#   the rest of its own row to the right. While a job is read, a bar on stderr
+#   shows how many of the jobs given have been inspected and which one is being
+#   read; each row erases it before printing. The bar is drawn only when stderr
+#   is a terminal.
 #
 # MEMORY, and why there are three numbers:
 #
@@ -140,13 +140,13 @@ PROGRESS_ONLY=0
 
 # Column widths of the --progress_only table. JOB_W is set by the dispatch to
 # the longest id asked about before the first job is read. STEPS_W and TIME_W
-# fit "1000000 / 1000000 (100%)" and "9d23h / 9d23h (100%)". Two literal spaces
+# fit "1000000 / 1000000 (100%)" and "10h10m / 10h10m (100%)". Two literal spaces
 # separate the columns on top of the padding, so a cell that outgrows its
 # column pushes the rest of its own row to the right instead of touching the
 # next cell.
 JOB_W=3
 STEPS_W=24
-TIME_W=20
+TIME_W=22
 
 # Whether the --progress_only bar is on screen, so the next line printed erases
 # it first.

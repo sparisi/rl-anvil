@@ -65,9 +65,13 @@
 #   the row they belong to, so a figure is never shown as more than it is.
 #   Incompatible with --fit, which needs the memory numbers this skips.
 #
-#   The table prints once every job has been read, not a row at a time: both
-#   columns are sized to the widest row, and a finished run is the widest of
-#   all. Inspecting many jobs therefore shows nothing until the last is done.
+#   Each row prints as soon as its job has been read. The job column is sized
+#   to the longest id given. The steps and time columns have fixed widths that
+#   fit a finished run of up to seven-digit training_steps under a wallclock
+#   limit of less than ten days; a wider cell shifts the rest of its own row to
+#   the right. While a job is read, a bar on stderr shows how many of the jobs
+#   given have been inspected and which one is being read; each row erases it
+#   before printing. The bar is drawn only when stderr is a terminal.
 #
 # MEMORY, and why there are three numbers:
 #
@@ -134,28 +138,57 @@ DO_FIT=0
 USE_CGROUP=1
 PROGRESS_ONLY=0
 
-# One --progress_only row per inspected job, collected by inspect_job and
-# printed by progress_table once every job has been read. Nothing can be
-# printed earlier: the column widths are measured over the rows themselves,
-# and a width guessed in advance is a column that the first row to outgrow it
-# either collides with or pushes out of alignment.
-ROW_JOB=()
-ROW_STEPS=()
-ROW_TIME=()
-ROW_LEFT=()
-ROW_EXTRA=()
+# Column widths of the --progress_only table. JOB_W is set by the dispatch to
+# the longest id asked about before the first job is read. STEPS_W and TIME_W
+# fit "1000000 / 1000000 (100%)" and "9d23h / 9d23h (100%)". Two literal spaces
+# separate the columns on top of the padding, so a cell that outgrows its
+# column pushes the rest of its own row to the right instead of touching the
+# next cell.
+JOB_W=3
+STEPS_W=24
+TIME_W=20
 
-# Append one row: job id, steps cell, time cell, time-left cell, trailing caveats.
+# Whether the --progress_only bar is on screen, so the next line printed erases
+# it first.
+BAR_SHOWN=0
+
+# Draw "[####----] <done>/<total> jobs, reading <id>" on stderr over the bar
+# already there. Drawn only when stderr is a terminal, so a redirected stderr
+# holds no carriage returns or escape codes.
+progress_bar() {
+    [[ -t 2 ]] || return 0
+    local done="$1" total="$2" jid="$3" width=20 fill bar
+    fill=$(( done * width / total ))
+    printf -v bar '%*s' "$fill" ''
+    bar="${bar// /#}"
+    printf -v bar '%s%*s' "$bar" "$(( width - fill ))" ''
+    bar="${bar// /-}"
+    printf '\r\033[K[%s] %d/%d jobs, reading %s' "$bar" "$done" "$total" "$jid" >&2
+    BAR_SHOWN=1
+}
+
+# Erase the bar, if one is on screen.
+clear_bar() {
+    (( BAR_SHOWN )) || return 0
+    printf '\r\033[K' >&2
+    BAR_SHOWN=0
+}
+
+# Print the --progress_only header.
+progress_header() {
+    printf '%-*s  %-*s  %-*s  %s\n' "$JOB_W" "Job" "$STEPS_W" "Steps" "$TIME_W" "Time" "Left"
+}
+
+# Print one row: job id, steps cell, time cell, time-left cell, trailing caveats.
 #
 # Every job asked about gets one, including the ones that could not be read at
 # all. A table with fewer rows than the ids given is a job dropped in silence,
-# and the reader has no way to tell which.
+# and the reader has no way to tell which. Caveats trail the row rather than
+# crowd a cell, so a job with nothing to qualify prints the four columns and
+# stops.
 progress_row() {
-    ROW_JOB+=("$1")
-    ROW_STEPS+=("$2")
-    ROW_TIME+=("$3")
-    ROW_LEFT+=("$4")
-    ROW_EXTRA+=("${5:-}")
+    clear_bar
+    printf '%-*s  %-*s  %-*s  %s%s\n' "$JOB_W" "$1" "$STEPS_W" "$2" "$TIME_W" "$3" "$4" "${5:+  [$5]}"
 }
 
 # $SCRATCH subfolder the cgroup cache is written to.
@@ -924,6 +957,7 @@ inspect_job() {
             fi
             [[ -n "$extra" ]] && steps_long+="  [$extra]"
             if [[ "$ts_multi" == "1" ]]; then
+                clear_bar
                 echo "[progress $JOBID] WARNING: cfg.yaml sets training_steps more than once, with different" >&2
                 echo "                  values. The first is the total reported for this job; it may not be the" >&2
                 echo "                  one this run obeys. Check the file before reading the percentage." >&2
@@ -963,10 +997,9 @@ inspect_job() {
     fi
 
     if (( PROGRESS_ONLY )); then
-        # Handed to progress_table rather than printed: the columns cannot be
-        # sized until every row is in. The long lines carry these two caveats
-        # inline, where a cell has no room for them, so they join the rest in
-        # the trailing bracket instead of being dropped.
+        # The long lines carry these two caveats inline, where a cell has no
+        # room for them, so they join the rest in the trailing bracket instead
+        # of being dropped.
         local row_extra="$extra" c
         for c in "$total_caveat" "$time_caveat"; do
             [[ -n "$c" ]] || continue
@@ -1132,34 +1165,6 @@ inspect_job() {
     fi
 
     return $JOB_RC
-}
-
-# ---------------------------------------------------------------------------
-# The --progress_only table, printed once every job has been inspected.
-#
-# Every column but the last is measured over the rows rather than fixed. Ids
-# vary in length within one sweep, and a steps cell grows with the digits of
-# training_steps -- a finished run prints the widest cell of all. Two literal
-# spaces separate the columns on top of the padding, so a cell that outgrows
-# its column pushes its own row out instead of touching the next one.
-#
-# Caveats trail the row rather than crowd a cell, so a job with nothing to
-# qualify prints the four columns and stops.
-# ---------------------------------------------------------------------------
-progress_table() {
-    local n=${#ROW_JOB[@]} i job_w=3 steps_w=5 time_w=4
-    (( n > 0 )) || return 0
-
-    for (( i = 0; i < n; i++ )); do
-        (( ${#ROW_JOB[i]}   > job_w   )) && job_w=${#ROW_JOB[i]}
-        (( ${#ROW_STEPS[i]} > steps_w )) && steps_w=${#ROW_STEPS[i]}
-        (( ${#ROW_TIME[i]}  > time_w  )) && time_w=${#ROW_TIME[i]}
-    done
-
-    printf '%-*s  %-*s  %-*s  %s\n' "$job_w" "Job" "$steps_w" "Steps" "$time_w" "Time" "Left"
-    for (( i = 0; i < n; i++ )); do
-        printf '%-*s  %-*s  %-*s  %s%s\n' "$job_w" "${ROW_JOB[i]}" "$steps_w" "${ROW_STEPS[i]}" "$time_w" "${ROW_TIME[i]}" "${ROW_LEFT[i]}" "${ROW_EXTRA[i]:+  [${ROW_EXTRA[i]}]}"
-    done
 }
 
 # ---------------------------------------------------------------------------
@@ -1332,18 +1337,28 @@ else
     fi
 fi
 
+if (( PROGRESS_ONLY )); then
+    for jid in "${JOB_IDS[@]}"; do
+        (( ${#jid} > JOB_W )) && JOB_W=${#jid}
+    done
+    progress_header
+fi
+
 RC=0
+N_DONE=0
 for jid in "${JOB_IDS[@]}"; do
+    (( PROGRESS_ONLY )) && progress_bar "$N_DONE" "${#JOB_IDS[@]}" "$jid"
     if (( ! PROGRESS_ONLY )) && [[ ${#JOB_IDS[@]} -gt 1 ]]; then
         echo "########################################################################"
         echo "# Job $jid"
         echo "########################################################################"
     fi
     inspect_job "$jid" || RC=$?
+    N_DONE=$(( N_DONE + 1 ))
     (( PROGRESS_ONLY )) || echo
 done
+clear_bar
 
-(( PROGRESS_ONLY )) && progress_table
 (( DO_FIT )) && { fit_memory_model || RC=$?; }
 
 exit $RC

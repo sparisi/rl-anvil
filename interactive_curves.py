@@ -1,14 +1,55 @@
-"""Training curves from a pre-built results.parquet, as one interactive page.
+"""Draw training curves from a pre-built results.parquet as one interactive page.
 
-Writes <folder>/plots/<sweep>_curves.html: a self-contained Vega-Lite page with a
-tab per environment and, inside a tab, a nested grid of subplots. The page loads
-Vega, Vega-Lite and Vega-Embed from a CDN, so opening it needs internet access.
+Writes <folder>/plots/<sweep>_curves.html, a self-contained Vega-Lite page with
+one tab per environment, followed by the "avg. AUC", "rliable" and "parameters"
+tabs. The page loads Vega, Vega-Lite and Vega-Embed from a CDN, so opening it
+needs internet access.
 
-Within a tab there is a dropdown per curve hyperparameter and per statistic.
-Under --with_seeds there is one more for the seed -- "(all)" is the mean and its
-confidence band, a single seed is that run's own curve.
+Layout
 
-"Show" picks what a subplot draws:
+--sweep is required, and the layout mirrors it. An environment tab holds one
+block of subplots per config_sweep entry, titled by the hyperparameters the entry
+fixes to a single value. The subplots of a block are the combinations of the
+hyperparameters the entry varies, and a subplot holds one curve per global_sweep
+combination. Only the environments the sweep declares get a tab, unless some
+entry declares none, in which case every environment in the data gets one.
+
+A run is plotted when its whole configuration is one the sweep COMPOSES: the keys
+an entry names, plus everything the config files it selects and
+configs/default.yaml fill in under them. Agreeing with the keys the entry writes
+down is not enough. A run goes to the block of the entry that composes its
+configuration, and runs that no entry composes are reported and dropped.
+Composing goes through Hydra, so this script needs hydra installed and
+CONFIG_DIR readable.
+
+Every row ends in an extra "all" subplot, pooling every run of that row. In the
+violin modes it is the density over the means of every curve of the row; in the
+curve and bar modes it is their average. It pools only the curves the curve
+dropdowns leave on screen.
+
+Controls
+
+  Statistic     the statistic plotted. It has no "(all)", since statistics have
+                different units.
+  <curve key>   one dropdown per curve hyperparameter. "(all)" keeps every
+                curve; a value keeps only the curves holding it.
+  Seed          written under --with_seeds. "(all)" is the mean and its
+                confidence band; a single seed is that run's own curve.
+  Show          what a subplot draws, listed below.
+  Smoothing     a slider over the half-width of a moving average applied to the
+                curves: 0, 5, 10, 15 or 20 points on either side of each point.
+                At 0 the curves are the raw values.
+  Log scale     puts the y axis into a symlog.
+  Same y-lim    puts every subplot of the tab on one y range, running from the
+                lowest value drawn in it to the highest. It is taken over what is
+                on screen, so it follows the statistic, the mode and the curve
+                dropdowns.
+
+Dragging pans the x axis and the wheel zooms it; with shift held, both act on the
+y axis. Each block pans and zooms on its own, except for the y axis under "Same
+y-lim", which every block shares.
+
+Show modes
 
   Curves mean   the training curves themselves: the mean over seeds and its
                 confidence band.
@@ -23,8 +64,8 @@ confidence band, a single seed is that run's own curve.
                 configurations trained for different lengths stay comparable.
   Time Bars     one bar per curve: the wall-clock minutes its runs took, averaged
                 over its seeds. A run is timed once, whatever statistics it
-                recorded, so these bars ignore the statistic dropdown -- and
-                `time` itself is not one of the statistics it offers.
+                recorded, so these bars ignore the Statistic dropdown, which
+                does not list `time`.
   Violin AUC    one violin per subplot: the density over the curves the subplot
   Violin max    pools, i.e. the global_sweep combinations, each scored by the
   Violin final  mean over its seeds -- with the quartile bar, the median and a
@@ -33,74 +74,64 @@ confidence band, a single seed is that run's own curve.
                 --all_seeds the violin, the quartile bar, the median and the
                 dots are over every run, a dot per run.
 
-Every row ends in an extra "all" subplot, pooling every run of that row. In the
-violin modes it is the density over the means of every curve of the row; in the
-curve and bar modes it is their average.
+Other tabs
 
-The "avg. AUC" tab that follows the environments is the AUC bars with the
-environment averaged away, "rliable" aggregates the runs of every environment
-with stratified-bootstrap intervals, and "parameters" regroups the same runs by
-one hyperparameter at a time. All are tabs, not modes of this dropdown.
+These are tabs of their own, not modes of "Show". Each is written only when it
+has something to draw.
 
-The "rliable" tab (Agarwal et al., NeurIPS 2021), written under --with_rliable,
+"avg. AUC" is the AUC Bars mode with the environment averaged away, one
+statistic at a time, in the same grid and colours as the environment tabs.
+
+"rliable" (Agarwal et al., NeurIPS 2021), written under --with_rliable,
+aggregates the runs of every environment with stratified-bootstrap intervals. It
 scores every run by its final value or its area under the curve, chosen with the
 "Type" dropdown, and normalizes each environment's scores by the lowest and
-highest score of any run of that environment and statistic on the page. A
-configuration is one cell's curve, matched across environments by its block,
-row, column and curve. The aggregates and the profiles are drawn only for the
-configurations with runs in every environment, and the probability of
-improvement of a pair is over the environments where both configurations have
-runs. A configuration without runs in some environment gets a warning naming
-them. Environments holding different numbers of its runs are padded
-rather than cut, and each is weighed the same whatever its run count, except in
-the IQM, which pools the runs. The tab shows the median, IQM, mean and
-optimality gap of each configuration, the probability of improvement of every
-pair of configurations within one sweep entry, and the performance profiles.
-The normalization is relative to the runs on the page, so the estimates change
-when a configuration is added or removed, and they are not comparable with
-plot_results.py's, which normalizes by fixed bounds.
+highest score of any run of that environment and statistic on the page. An
+environment where every run has the same score cannot be normalized, and it is
+left out with a warning. A configuration is one cell's curve, matched across
+environments by its block, row, column and curve. The aggregates and the
+profiles are drawn only for the configurations with runs in every environment,
+and the probability of improvement of a pair is over the environments where both
+configurations have runs. A configuration without runs in some environment gets
+a warning naming them.
 
-After the environment tabs comes "parameters", which regroups the same
-runs by one hyperparameter at a time, chosen from a dropdown. A row of its grid
-is an environment and the last row pools them; a column is one of the three scores
-(AUC, max, final); and a cell holds a violin per value that hyperparameter takes,
-over the curves holding that value, each scored by the mean over its seeds, with
-a dot per curve; under --all_seeds the violins are over every run, with a dot
-per run. Only runs whose sweep entry VARIES it are counted (configurations that
-do not declare the parameter or do not vary it are ignored).
+Environments holding different numbers of a configuration's runs are padded, and
+each is weighed the same whatever its run count, except in the IQM, which pools
+the runs. The tab shows the median, IQM, mean and optimality gap of each
+configuration, the probability of improvement of every pair of configurations
+within one sweep entry, and the performance profiles. The normalization is
+relative to the runs on the page, so the estimates change when a configuration
+is added or removed, and they are not comparable with plot_results.py's, which
+normalizes by fixed bounds.
 
-"Log scale" puts the y axis into a symlog.
+"parameters" regroups the same runs by one hyperparameter at a time, chosen from
+a dropdown. A row of its grid is an environment and the last row pools them; a
+column is one of the three scores (AUC, max, final); and a cell holds a violin
+per value that hyperparameter takes, over the curves holding that value, each
+scored by the mean over its seeds, with a dot per curve. Under --all_seeds the
+violins are over every run, with a dot per run. Only runs whose sweep entry
+varies the hyperparameter are counted; entries that fix it or do not declare it
+are left out.
 
-"Same y-lim" puts every cell of the tab on one y range, running from the lowest
-value drawn in it to the highest. It is taken over what is on screen, so it
-follows the statistic, the mode and the curve dropdowns.
+Options
 
-Drag and the wheel move the x-axis, shift and either moves the y-axis, a block
-at a time -- or the whole tab at once under "Same y-lim", which is one scale.
+--stats picks the statistics to plot. By default every statistic in the data is
+plotted, which can make the HTML file very large.
 
---sweep is required, and the layout mirrors it: one block of subplots per
-config_sweep entry, subplots inside a block for what that entry varies, one curve
-per global_sweep combination. Only the environments it declares are plotted,
-unless some entry declares none, in which case every environment in the data is.
-Hyperparameters it does not declare are averaged into one curve, with a warning.
+--include and --exclude narrow the runs plotted.
 
-A run is plotted when its whole configuration is one the sweep COMPOSES -- the
-keys an entry names, plus everything the config files it selects and
-configs/default.yaml fill in under them -- not merely when it agrees on the keys
-the entry writes down. Runs matching nothing are reported and dropped. Composing
-goes through Hydra, so this script needs hydra installed and CONFIG_DIR readable.
+--with_seeds adds the Seed dropdown and one curve per run, so the page holds
+every run's points besides the means.
 
---stats to filter the statistics to plot. By default it plots ALL, potentially
-generating very large HTML files.
+--all_seeds draws the violins of the violin modes and of the "parameters" tab
+over every run.
 
---include and --exclude to further filter configurations.
-
---with_seeds to add the per-seed curves, which multiply the page's data points
-by about the number of seeds.
+--with_rliable adds the "Curves IQM" mode and the "rliable" tab, and
+--rliable_reps sets the number of bootstrap replicates behind their intervals.
 
 Example
 
-    python interactive_curves.py -f data_example --sweep=example --stats train test loss
+    python interactive_curves.py -f data_example --sweep=example --stats train test value_loss
 """
 
 import argparse
@@ -125,8 +156,9 @@ from src.utils.aggregate import (
 from src.utils.id import CONFIG_ID, decode_stat
 from src.utils.matching import (
     assign_configs,
+    is_null,
     load_config_group,
-    select_rows,
+    null_mask,
     split_config_label,
     value_str,
 )
@@ -151,8 +183,10 @@ from src.utils.plot import (
     keep_declared_environments,
     label_of,
     mask_of,
+    records_of,
     series_of,
     swept_keys,
+    value_strs,
     vega_field_name,
 )
 from src.utils.sweep import expand_sweep, load_sweep
@@ -228,6 +262,10 @@ SMOOTH_SPANS = [0, 5, 10, 15, 20]
 CELL_WIDTH = 160
 CELL_HEIGHT = 120
 
+# A facet header's `key=value, key=value` label as one line per pair. The split
+# falls only before a `key=`, so a list or dict value keeps its own ", ".
+HEADER_LINES = "split(datum.value, regexp(', (?=[A-Za-z0-9_.]+=)'))"
+
 # What a subplot draws. Every filter and expression that names a mode names it
 # from here: a mode spelled out twice is a mode that can be renamed in one place
 # and quietly stop selecting anything in the other.
@@ -257,6 +295,9 @@ ALL_COL = "all"
 # What the pooled column is drawn in: one colour of its own, since it is not one
 # of the curves the legend names but the average over all of them.
 POOLED_COLOR = "#444444"
+# A curve's legend label, one `name=value` per line: the label is split at each
+# ", " followed by the next name and its "=", so a ", " inside a value stays.
+LEGEND_LABEL_EXPR = "split(datum.label, regexp(', (?=[^,= ]+=)'))"
 
 # TIME is where a run records how long it took: one number for the whole run, in
 # seconds, which is why it cannot be a curve and gets a mode of its own.
@@ -298,18 +339,24 @@ def iter_curves(cell):
     The index is the curve's position among every combination the figure draws, not
     among the ones this cell happens to hold, so a curve keeps its colour and its
     place across cells and a cell missing one leaves a gap rather than shifting the
-    rest along."""
+    rest along. The curve parameters are rendered by value_str once per cell (see
+    value_strs)."""
 
+    strs = value_strs(cell, curve_params)
     for i, curve_vals in enumerate(curve_combos):
-        curve = cell[mask_of(cell, curve_params, curve_vals)]
+        curve = cell[mask_of(cell, curve_params, curve_vals, strs)]
         if not curve.empty:
             yield i, curve_vals, curve
 
 
 def rows_of(frame, stat):
     """The rows one curve contributes and the seeds behind them, as
-    `(rows, seeds)`: mean/CI through the same ci_bounds the figures use, one raw
-    value per (seed, x) under --with_seeds, and one area for the bars.
+    `(rows, seeds)`. `rows` maps a row kind, the `_kind` its rows carry, to a
+    DataFrame of them: "agg", the mean and CI through the same ci_bounds the
+    figures use; "iqm" under --with_rliable (see iqm_rows); "seed", one raw value
+    per (seed, x) under --with_seeds; "auc", one area for the bars; and "violin",
+    the scores of every run. A kind with no row is left out, and `rows` is empty
+    when the statistic does not decode as a curve.
 
     `seeds` is what actually became a curve, which is not what the frame holds:
     series_of drops a seed recorded twice and one whose curve has no finite
@@ -323,40 +370,41 @@ def rows_of(frame, stat):
 
     decoded = series_of(frame, stat)
     if decoded is None:
-        return [], []
+        return {}, []
     series, x, _, seeds = decoded
+    values = series.to_numpy(dtype=float)
     # `alive` is carried, not dropped: it is how many seeds still had a value at
     # that point. Where it is 1 the half-width is 0 and the band is drawn from a
     # single run, so it is kept per point and shown in the tooltip.
-    mean, half, alive = ci_bounds(series.to_numpy().T)
-    rows = [
-        {
-            "x": float(x[i]),
-            "mean": float(m),
-            "ci_lo": float(m - h),
-            "ci_hi": float(m + h),
-            "alive": int(n),
+    mean, half, alive = ci_bounds(values.T)
+    drawn = ~np.isnan(mean)
+    rows = {
+        "agg": pd.DataFrame({
+            "x": x[drawn],
+            "mean": mean[drawn],
+            "ci_lo": (mean - half)[drawn],
+            "ci_hi": (mean + half)[drawn],
+            "alive": alive[drawn],
             "_kind": "agg",
-        }
-        for i, (m, h, n) in enumerate(zip(mean, half, alive)) if not np.isnan(m)
-    ]
+        }),
+    }
     if args.with_rliable:
-        rows += iqm_rows(series, x)
+        rows["iqm"] = iqm_rows(series, x)
     # `_run` is the column a run came from: two configurations of one curve can
     # share a seed number, and each run is drawn and smoothed as its own line.
     if args.with_seeds:
-        for j, seed in enumerate(seeds):
-            seed_id = int(seed) if seed is not None and pd.notna(seed) else None
-            rows += [
-                {
-                    "x": float(x[i]),
-                    "value": float(v),
-                    "seed": seed_id,
-                    "_run": j,
-                    "_kind": "seed",
-                }
-                for i, v in enumerate(series.iloc[:, j]) if pd.notna(v)
-            ]
+        run, point = np.nonzero(~np.isnan(values.T))
+        seed_ids = np.array(
+            [int(s) if s is not None and pd.notna(s) else None for s in seeds],
+            dtype=object,
+        )
+        rows["seed"] = pd.DataFrame({
+            "x": x[point],
+            "value": values.T[run, point],
+            "seed": seed_ids[run],
+            "_run": run,
+            "_kind": "seed",
+        })
     # Scored once and used twice: the bar is the average of these, and the violin
     # is their density.
     scores = scores_of(series, x)
@@ -366,26 +414,30 @@ def rows_of(frame, stat):
     area = auc_of(scores)
     if area is not None:
         auc_mean, auc_half = area
-        rows.append({
+        rows["auc"] = pd.DataFrame([{
             "auc": auc_mean,
             "auc_lo": auc_mean - auc_half,
             "auc_hi": auc_mean + auc_half,
             "_kind": "auc",
-        })
+        }])
     # One row per run for the violins, holding the score. A violin is the density
     # over these, so it needs the runs themselves rather than the average of them
     # the bar carries.
-    rows += [
-        {**{k: v for k, v in s.items() if not k.startswith("_")},
-         "_run": k, "_kind": "violin"}
-        for k, s in enumerate(scores)
-    ]
-    return rows, seeds
+    if scores:
+        rows["violin"] = pd.DataFrame({
+            **{
+                k: [s[k] for s in scores]
+                for k in scores[0] if not k.startswith("_")
+            },
+            "_run": np.arange(len(scores)),
+            "_kind": "violin",
+        })
+    return {kind: part for kind, part in rows.items() if len(part)}, seeds
 
 
 def iqm_rows(series, x):
-    """The rows of the "Curves IQM" mode for one curve: the IQM over its seeds at
-    every point, with its 95% bootstrap interval.
+    """Return the rows of the "Curves IQM" mode for one curve as a DataFrame: the
+    IQM over its seeds at every point, with its 95% bootstrap interval.
 
     The bootstrap resamples whole runs, so every seed needs a value at every
     point it is taken at, and a point where any seed has none is left out."""
@@ -393,23 +445,20 @@ def iqm_rows(series, x):
     values = series.to_numpy(dtype=float)
     kept = np.all(np.isfinite(values), axis=1)
     if not kept.any():
-        return []
+        return pd.DataFrame()
     # (points, seeds, one environment): the metrics reduce the last two axes.
     point, lo, hi = interval_estimates(
         iqm,
         values[kept][:, :, None],
         reps=args.rliable_reps,
     )
-    return [
-        {
-            "x": float(x[i]),
-            "iqm": float(p),
-            "iqm_lo": float(l),
-            "iqm_hi": float(h),
-            "_kind": "iqm",
-        }
-        for i, p, l, h in zip(np.flatnonzero(kept), point, lo, hi)
-    ]
+    return pd.DataFrame({
+        "x": x[kept],
+        "iqm": point,
+        "iqm_lo": lo,
+        "iqm_hi": hi,
+        "_kind": "iqm",
+    })
 
 
 def scores_of(series, x):
@@ -431,8 +480,7 @@ def scores_of(series, x):
     finite point at all scores nothing and is left out."""
 
     scores = []
-    for j in range(series.shape[1]):
-        values = series.iloc[:, j].to_numpy(dtype=float)
+    for values in series.to_numpy(dtype=float).T:
         finite = np.isfinite(values)
         if finite.any():
             values = values[finite]
@@ -503,17 +551,22 @@ def time_of(frame):
 
     if TIME not in frame.columns:
         return None
+    times = frame[TIME]
     if SEED in frame.columns:
-        # Only among the rows that record one: drop_duplicates counts two NaNs
-        # as the same value, so runs recording no seed would collapse into one.
+        # Only among the rows that record one: duplicated counts two NaNs as the
+        # same value, so runs recording no seed would collapse into one. A
+        # recorded seed never equals a NaN one, so the rows recording no seed
+        # leave the flags of the others unchanged.
         run_key = [CONFIG_ID, SEED] if CONFIG_ID in frame.columns else [SEED]
-        seeded = frame[SEED].notna()
-        frame = pd.concat([
-            frame[seeded].drop_duplicates(subset=run_key),
-            frame[~seeded],
-        ])
+        seeded = frame[SEED].notna().to_numpy()
+        duplicate = frame[run_key].duplicated().to_numpy()
+        # The first row of each seeded run, then every row recording no seed.
+        times = times.iloc[np.concatenate([
+            np.flatnonzero(seeded & ~duplicate),
+            np.flatnonzero(~seeded),
+        ])]
     minutes = []
-    for raw in frame[TIME].dropna():
+    for raw in times.dropna():
         decoded = decode_stat(raw)
         value = (
             float(decoded)
@@ -549,14 +602,31 @@ def declared_rows(df_env, env_stem):
     goes over the sweep rather than over the data.
 
     A sweep may declare several environments while this is called once per
-    environment, so combinations belonging to another environment are skipped."""
+    environment, so combinations belonging to another environment are skipped.
 
-    for hp in expand_sweep(global_sweep, sweep):
+    Rows are selected as select_rows selects them for one value per key: a null
+    goes through null_mask, a key the data has no column for constrains nothing,
+    and any other value is compared through value_str. The declared columns are
+    rendered once per call and each null mask is computed once per key."""
+
+    configs = list(expand_sweep(global_sweep, sweep))
+    strs = value_strs(
+        df_env,
+        list(dict.fromkeys(("hyperparameter", k) for hp in configs for k in hp)),
+    )
+    nulls = {}
+    for hp in configs:
         if "environment" in hp and value_str(hp["environment"]) != env_stem:
             continue
-        # One value per key here, not a list of alternatives -- and a value
-        # can itself be a list, so wrap before selecting.
-        mask, _ = select_rows(df_env, {k: [v] for k, v in hp.items()})
+        mask = pd.Series(True, index=df_env.index)
+        for key, value in hp.items():
+            col = ("hyperparameter", key)
+            if is_null(value):
+                if col not in nulls:
+                    nulls[col] = null_mask(df_env, col)
+                mask &= nulls[col]
+            elif col in strs:
+                mask &= strs[col] == value_str(value)
         yield hp, df_env[mask]
 
 
@@ -567,108 +637,6 @@ def seeds_of(frame):
     if SEED not in frame.columns:
         return []
     return sorted(int(s) for s in frame[SEED].dropna().unique())
-
-
-def pooled_rows(rows):
-    """The rows of the pooled column: one averaged curve and one averaged bar per
-    (block, row, statistic), plus one averaged timing bar per (block, row), from
-    the rows already built for the cells.
-
-    The average is over every configuration of the row and every curve under
-    them. The band is the interval of the mean of those independent estimates:
-    sqrt(sum(h_i ** 2)) / n for the n half-widths h_i, taken below and above the
-    mean separately, since the IQM bands are not symmetric. It carries through
-    how much the seeds of each curve disagreed; the spread between the
-    configurations is what the cells beside it already show.
-
-    Only the fields the pooled layers draw come along. A copy of the cells' own
-    rows would carry the curve, its index and its seed count into a cell that
-    draws one line.
-
-    The IQM curves of the "Curves IQM" mode are averaged the same way, into
-    `iqm_all` rows carrying the average under the mean curve's field names, so
-    the pooled layers draw either."""
-
-    # The fields a curve kind carries its value and band in.
-    curve_fields = {
-        "agg": ("mean", "ci_lo", "ci_hi"),
-        "iqm": ("iqm", "iqm_lo", "iqm_hi"),
-    }
-    def add(acc, value, lo, hi):
-        acc[0] += value
-        acc[1] += (value - lo) ** 2
-        acc[2] += (hi - value) ** 2
-        acc[3] += 1
-
-    def interval(acc):
-        """(mean, low, high) of an accumulator: the mean of the values, and the
-        half-width of the mean of independent estimates, sqrt(sum(h_i ** 2)) / n,
-        below and above it separately."""
-
-        mean = acc[0] / acc[3]
-        return (
-            mean,
-            mean - np.sqrt(acc[1]) / acc[3],
-            mean + np.sqrt(acc[2]) / acc[3],
-        )
-
-    curves, areas, times = {}, {}, {}
-    for r in rows:
-        if r["_kind"] in curve_fields:
-            key = (r["_kind"], r["_block"], r["_row"], r["statistic"])
-            acc = curves.setdefault(key, {}).setdefault(r["x"], [0.0, 0.0, 0.0, 0])
-            add(acc, *(r[f] for f in curve_fields[r["_kind"]]))
-        elif r["_kind"] == "auc":
-            key = (r["_block"], r["_row"], r["statistic"])
-            acc = areas.setdefault(key, [0.0, 0.0, 0.0, 0])
-            add(acc, r["auc"], r["auc_lo"], r["auc_hi"])
-        elif r["_kind"] == "time":
-            # Keyed without the statistic, which a timing row does not carry.
-            acc = times.setdefault((r["_block"], r["_row"]), [0.0, 0.0, 0.0, 0])
-            add(acc, r["time"], r["time_lo"], r["time_hi"])
-
-    out = []
-    for (kind, block, row, stat), per_x in curves.items():
-        out += [
-            {
-                "_block": block,
-                "_row": row,
-                "_col": ALL_COL,
-                "statistic": stat,
-                "_kind": f"{kind}_all",
-                "x": x,
-                **dict(zip(("mean", "ci_lo", "ci_hi"), interval(s))),
-                # How many curves reached this x. The average is over the curves
-                # that HAVE a point here, not over every curve of the row, so
-                # where one of them ends the line steps to the average of the
-                # rest -- the same thing `alive` says about a band and a seed
-                # that died early. Carried per point and shown in the tooltip.
-                "n_curves": s[3],
-            }
-            for x, s in sorted(per_x.items())
-        ]
-    out += [
-        {
-            "_block": block,
-            "_row": row,
-            "_col": ALL_COL,
-            "statistic": stat,
-            "_kind": "auc_all",
-            **dict(zip(("auc", "auc_lo", "auc_hi"), interval(s))),
-        }
-        for (block, row, stat), s in areas.items()
-    ]
-    out += [
-        {
-            "_block": block,
-            "_row": row,
-            "_col": ALL_COL,
-            "_kind": "time_all",
-            **dict(zip(("time", "time_lo", "time_hi"), interval(s))),
-        }
-        for (block, row), s in times.items()
-    ]
-    return out
 
 
 def recap(env_stem, df_env):
@@ -727,15 +695,15 @@ RENDER_JS = """
     const spec = panels[i]['spec' + (logAxis[i] ? '_log' : '') + (sameY[i] ? '_same_y' : '')]
                  || panels[i].spec;
     // The alternative spec ships without rows; it shares the ones already here.
-    if (!spec.data) { spec.data = panels[i].spec.data; }
+    if (!spec.datasets) { spec.datasets = panels[i].spec.datasets; }
     if (carry) {
       spec.params.forEach(p => {
         if (p.name in carry) { p.value = carry[p.name]; }
       });
     }
     return embedInto(i, spec).then(function (view) {
-      // Undefined when the spec was rejected; the shell has put the error where
-      // the plots go.
+      // Undefined when the spec was rejected, and the shell has put the error
+      // where the plots go, or when the tab was left while it was embedded.
       if (!view) { return; }
       // No alternative spec, no control: a panel with one axis would otherwise
       // offer a box that re-embeds the same chart.
@@ -760,10 +728,6 @@ RENDER_JS = """
       });
     });
   }
-
-  // Nothing to redo when a tab is shown again: a panel keeps the view and the
-  // controls it was drawn with.
-  function redraw(i) {}
 """
 
 
@@ -833,20 +797,25 @@ def build_avg_auc_spec(rows, block_labels, curve_domain):
 
     def block_spec(index, label):
         return {
-            "title": label or None,
+            "title": {"text": label, "anchor": "start", "frame": "group"},
             "transform": [{"filter": f"datum._block === {index}"}],
             "facet": {
                 "row": {
                     "field": "_row",
                     "type": "nominal",
                     "title": None,
-                    "header": {"labelAngle": 0, "labelAlign": "left"},
+                    "header": {
+                        "labelAngle": 0,
+                        "labelAlign": "left",
+                        "labelExpr": HEADER_LINES,
+                    },
                 },
                 "column": {
                     "field": "_col",
                     "type": "nominal",
                     "title": None,
                     "sort": col_orders.get(index, "ascending"),
+                    "header": {"labelExpr": HEADER_LINES},
                 },
             },
             "spec": {
@@ -883,7 +852,10 @@ def build_avg_auc_spec(rows, block_labels, curve_domain):
                                 "type": "nominal",
                                 "title": None,
                                 "scale": {"domain": curve_domain},
-                                "legend": {"values": curve_labels},
+                                "legend": {
+                                    "values": curve_labels,
+                                    "labelExpr": LEGEND_LABEL_EXPR,
+                                },
                             },
                             "tooltip": [
                                 {
@@ -1156,6 +1128,7 @@ def build_rliable_spec(runs, curve_domain):
         "type": "nominal",
         "title": None,
         "scale": {"domain": curve_domain},
+        "legend": {"labelExpr": LEGEND_LABEL_EXPR},
     }
 
     def interval_layers(y_field, y_sort, x_title):
@@ -1242,7 +1215,11 @@ def build_rliable_spec(runs, curve_domain):
                     "field": "block",
                     "type": "nominal",
                     "title": None,
-                    "header": {"labelAngle": 0, "labelAlign": "left"},
+                    "header": {
+                        "labelAngle": 0,
+                        "labelAlign": "left",
+                        "labelExpr": HEADER_LINES,
+                    },
                 },
             },
             "spec": {
@@ -1264,7 +1241,7 @@ def build_rliable_spec(runs, curve_domain):
 
     def profile_block(index, label):
         return {
-            "title": label,
+            "title": {"text": label, "anchor": "start", "frame": "group"},
             "transform": [
                 {"filter": "datum._part === 'profile'"},
                 {"filter": selected},
@@ -1275,9 +1252,18 @@ def build_rliable_spec(runs, curve_domain):
                     "field": "_row",
                     "type": "nominal",
                     "title": None,
-                    "header": {"labelAngle": 0, "labelAlign": "left"},
+                    "header": {
+                        "labelAngle": 0,
+                        "labelAlign": "left",
+                        "labelExpr": HEADER_LINES,
+                    },
                 },
-                "column": {"field": "_col", "type": "nominal", "title": None},
+                "column": {
+                    "field": "_col",
+                    "type": "nominal",
+                    "title": None,
+                    "header": {"labelExpr": HEADER_LINES},
+                },
             },
             "spec": {
                 "width": CELL_WIDTH,
@@ -1460,6 +1446,8 @@ def build_param_spec(rows):
         "scale": {"zero": False},
         "axis": {
             "tickMinStep": 1,
+            # Every value is labeled, however close its neighbours.
+            "labelOverlap": False,
             "labelAngle": 0,
             "grid": False,
             "labelExpr": f"datum.value === floor(datum.value) && datum.value >= 0"
@@ -1683,25 +1671,18 @@ def build_param_spec(rows):
     }
 
 
-def build_spec(
-    long_df,
-    filter_fields,
-    block_labels,
-    curve_domain,
-    log_axis=False,
-    same_y=False,
-):
-    """Vega-Lite spec: one dropdown-bound param per filter field, combined into
-    one expression applied inside the layer marks. Filtering before the facet
-    would delete whole columns from the grid instead of emptying cells.
+def panel_data(long_df, filter_fields, block_labels):
+    """Return what the spec of one environment's panel reads from its rows, as a
+    dict. build_spec takes it, and the four variants of a panel (log axis, same
+    y-lim) share one.
 
-    `block_labels` is [(sweep entry index, its label)]. The index is what a row
-    carries in `_block`, and it is the entry's own number rather than the block's
-    place in the list -- an entry with no runs in this environment leaves no
-    block, and the numbers have to mean the same thing in every environment.
-
-    `curve_domain` is every curve of every environment, in the order the colour
-    scheme is handed out in, so a curve is one colour on every tab."""
+    `filter_fields` and `block_labels` are build_spec's. The keys are `seeds`,
+    the seeds the rows record; `curve_labels`, the curves the legend lists;
+    `col_orders`, the column order of each block; `spans`, the (first, last)
+    step of each statistic; `n_slots`, the number of bar slots in a cell;
+    `options`, the values of each filter field; `symlog_constant`, the
+    threshold of the log axis, or None when no field has one; and `datasets`,
+    the rows of each block under the name `block_<index>`."""
 
     # An extra column at the end of every row, holding that row's runs over
     # again: one violin per configuration says how each did, and this one says
@@ -1716,9 +1697,9 @@ def build_spec(
         _unit_i=units.groupby(list(units.columns), sort=False, dropna=False).ngroup(),
     )
 
-    # Only the violins are copied. A violin is over the mean of each curve's
-    # runs, so the runs have to be here to be averaged; the pooled curve and bar
-    # were averaged in Python (see pooled_rows) and arrive already summarised.
+    # The violins are copied into the pooled column here. A violin is over the
+    # mean of each curve's runs, so the runs have to be here to be averaged. The
+    # curve, area and timing rows are copied in the page (see block_spec).
     pooled = long_df[long_df["_kind"] == "violin"].assign(_col=ALL_COL)
     long_df = pd.concat([long_df, pooled], ignore_index=True)
 
@@ -1752,10 +1733,11 @@ def build_spec(
     ]
 
     # The pooled column goes last; the rest keep the alphabetical order the facet
-    # would have given them on its own.
+    # would have given them on its own. It is listed for every block, since the
+    # rows the page copies into it are not in the data.
     col_orders = {
         int(b): sorted(
-            g["_col"].dropna().unique().tolist(),
+            set(g["_col"].dropna().unique().tolist()) | {ALL_COL},
             key=lambda c: (c == ALL_COL, str(c)),
         )
         for b, g in long_df.groupby("_block")
@@ -1788,6 +1770,103 @@ def build_spec(
         for stat, span in spans.items()
         for x in span
     ]
+    # The span is cut into one slot per curve INDEX rather than per curve present,
+    # so a cell missing a curve leaves a gap instead of shifting the rest along,
+    # and every block puts the same curve in the same place. A bar is 80% of its
+    # slot: wide enough to read, never wide enough to touch its neighbour.
+    n_slots = int(long_df["_curve_i"].max()) + 2
+
+    options = {
+        field: sorted(long_df[field].dropna().unique().tolist(), key=str)
+        for field, _ in filter_fields
+    }
+
+    # The log axis is a symlog: linear within `constant` of zero, logarithmic
+    # beyond it (see build_spec).
+    #
+    # The constant is where the changeover sits. Small values are the ones a log
+    # axis is for, so it is the 10th percentile of the non-zero magnitudes in the
+    # panel -- big enough to keep the noise around zero from filling the axis,
+    # small enough to leave the decades above it spread out.
+    #
+    # One constant for the panel, not one per statistic: the scale is compiled
+    # into the spec, and the statistic is a dropdown that moves under it. A panel
+    # whose statistics differ by orders of magnitude gets a changeover that suits
+    # whichever of them dominates the tenth percentile.
+    def symlog_constant(values):
+        """The threshold a symlog axis stays linear within, from the data itself,
+        or 1 when the statistic has nothing to go on."""
+
+        magnitudes = np.abs(values[np.isfinite(values) & (values != 0)])
+        if not magnitudes.size:
+            return 1.0
+        return float(max(np.percentile(magnitudes, 10), np.finfo(float).tiny))
+
+    # Minutes and the units of the statistic on one scale: the layers of a cell
+    # share it, so the constant cannot differ per mode. The changeover is taken
+    # per field and the smaller of them kept, rather than over the two poured
+    # together: a curve contributes a point per step and a timing row contributes
+    # one, so a pooled percentile would be the curves' alone and the timing bars
+    # would sit in whatever part of the axis was left. The smaller constant leaves
+    # both sets of magnitudes above it.
+    constants = [
+        symlog_constant(long_df[f].to_numpy(dtype=float))
+        for f in ("mean", "time") if f in long_df
+    ]
+
+    # A row is an aggregate, a seed's curve, an area, or a timing, and each
+    # carries only its own fields -- so every row would be written with a NaN in
+    # the fields of the others, about 60% of the page here, and an object no JSON
+    # parser will read. records_of leaves out the fields a row holds a null or
+    # NaN in, which Vega reads as invalid, the same as a NaN.
+    #
+    # One dataset per block, which the block names as its data, so a block reads
+    # its own rows only.
+    datasets = {f"block_{index}": [] for index, _ in block_labels}
+    for index, rows in long_df.groupby("_block"):
+        datasets[f"block_{int(index)}"] = records_of(rows)
+    for anchor in anchors:
+        datasets[f"block_{anchor['_block']}"].append(anchor)
+
+    return {
+        "seeds": seeds,
+        "curve_labels": curve_labels,
+        "col_orders": col_orders,
+        "spans": spans,
+        "n_slots": n_slots,
+        "options": options,
+        "symlog_constant": min(constants) if constants else None,
+        "datasets": datasets,
+    }
+
+
+def build_spec(
+    panel,
+    filter_fields,
+    block_labels,
+    curve_domain,
+    log_axis=False,
+    same_y=False,
+):
+    """Vega-Lite spec: one dropdown-bound param per filter field, combined into
+    one expression applied inside the layer marks. Filtering before the facet
+    would delete whole columns from the grid instead of emptying cells.
+
+    `panel` is what panel_data returned for the environment's rows.
+
+    `block_labels` is [(sweep entry index, its label)]. The index is what a row
+    carries in `_block`, and it is the entry's own number rather than the block's
+    place in the list -- an entry with no runs in this environment leaves no
+    block, and the numbers have to mean the same thing in every environment.
+
+    `curve_domain` is every curve of every environment, in the order the colour
+    scheme is handed out in, so a curve is one colour on every tab."""
+
+    seeds = panel["seeds"]
+    curve_labels = panel["curve_labels"]
+    col_orders = panel["col_orders"]
+    spans = panel["spans"]
+
     # The start and the length of the span of the statistic on screen, as
     # expressions.
     x_lo = f"{json.dumps({s: lo for s, (lo, _) in spans.items()})}[p_statistic]"
@@ -1796,12 +1875,7 @@ def build_spec(
     # anchors hold.
     x_scale = {"zero": False, "nice": False}
 
-    # The span is cut into one slot per curve INDEX rather than per curve present,
-    # so a cell missing a curve leaves a gap instead of shifting the rest along,
-    # and every block puts the same curve in the same place. A bar is 80% of its
-    # slot: wide enough to read, never wide enough to touch its neighbour.
-    n_slots = int(long_df["_curve_i"].max()) + 2
-    bar_step = f"({x_len}) / {n_slots}"
+    bar_step = f"({x_len}) / {panel['n_slots']}"
 
     def bar_at(side):
         """The x of a bar's left edge, middle or right edge, as an expression."""
@@ -1844,7 +1918,7 @@ def build_spec(
         }
     terms = []
     for field, name in filter_fields:
-        options = sorted(long_df[field].dropna().unique().tolist(), key=str)
+        options = panel["options"][field]
         # No 'All' for the statistic: mixing units in one chart is meaningless.
         if field != "statistic":
             options = ["All"] + options
@@ -1879,23 +1953,20 @@ def build_spec(
         },
     })
     shared = " && ".join(terms)
-    # The pooled rows arrive already averaged over every curve of their row (see
-    # pooled_rows), so they carry no hyperparameter field to compare a curve
-    # dropdown against. Filtered on the statistic alone: the curve terms would
-    # read `undefined === <value>` and empty the whole column the moment a
-    # dropdown moved off "(all)".
-    pooled_shared = " && ".join(
-        term for (field, _), term in zip(filter_fields, terms) if field == "statistic"
-    ) or "true"
+    # The curve, area and timing rows reach the pooled column as copies (see
+    # block_spec). The cells' own layers leave the copies out, and the pooled
+    # layers take only them.
+    own = f"datum._col !== '{ALL_COL}'"
+    copy = f"datum._col === '{ALL_COL}'"
     # The modes are alternatives, not overlays: a cell draws whichever the "Show"
     # dropdown is on, and every layer of the others filters to nothing.
     agg_filter = (
         f"p_mode === '{CURVES_MEAN}' && p_seed === 'All' && datum._kind === 'agg' "
-        f"&& ({shared})"
+        f"&& {own} && ({shared})"
     )
     iqm_filter = (
         f"p_mode === '{CURVES_IQM}' && p_seed === 'All' && datum._kind === 'iqm' "
-        f"&& ({shared})"
+        f"&& {own} && ({shared})"
     )
     # Either curve mode draws a single seed's own curve when one is picked: a
     # mean or an IQM over one run is that run.
@@ -1908,21 +1979,19 @@ def build_spec(
     # dropdown is on -- it answers a question about the configuration, not a run.
     # Named by MODES, not spelled out again: a mode renamed there and not here
     # filters to nothing, and an empty cell is all it says about itself.
-    auc_filter = f"p_mode === '{AUC_BARS}' && datum._kind === 'auc' && ({shared})"
-    # The pooled column's own two: the same rows again, averaged over everything
-    # the row holds -- every configuration of it and every global_sweep
-    # combination under them. The average is taken before the dropdowns exist, so
-    # it is over every curve of the row whichever of them is on screen.
-    # The IQM curves are pooled into the same fields (see pooled_rows), so one set
-    # of pooled layers draws the curve of whichever curve mode is on.
+    auc_filter = (
+        f"p_mode === '{AUC_BARS}' && datum._kind === 'auc' && {own} && ({shared})"
+    )
+    # The pooled column's own two: the copies of the row's curves and areas that
+    # pass the same dropdowns as the cells beside it, averaged in the page. The
+    # curve copies follow the curve mode and ignore the seed dropdown.
     agg_all_filter = (
-        f"((p_mode === '{CURVES_MEAN}' && datum._kind === 'agg_all')"
-        f" || (p_mode === '{CURVES_IQM}' && datum._kind === 'iqm_all'))"
-        f" && ({pooled_shared})"
+        f"{copy} && ((p_mode === '{CURVES_MEAN}' && datum._kind === 'agg')"
+        f" || (p_mode === '{CURVES_IQM}' && datum._kind === 'iqm'))"
+        f" && ({shared})"
     )
     auc_all_filter = (
-        f"p_mode === '{AUC_BARS}' && datum._kind === 'auc_all'"
-        f" && ({pooled_shared})"
+        f"{copy} && p_mode === '{AUC_BARS}' && datum._kind === 'auc' && ({shared})"
     )
     # A run is timed once, whatever it recorded, so a timing row carries no
     # statistic: it reads the curve dropdowns and not that one. Filtered on the
@@ -1931,12 +2000,13 @@ def build_spec(
         term for (field, _), term in zip(filter_fields, terms) if field != "statistic"
     ) or "true"
     time_filter = (
-        f"p_mode === '{TIME_BARS}' && datum._kind === 'time'"
+        f"p_mode === '{TIME_BARS}' && datum._kind === 'time' && {own}"
         f" && ({curve_shared})"
     )
-    # The pooled one is already averaged over every curve of the row, so there is
-    # nothing left for a dropdown to select from.
-    time_all_filter = f"p_mode === '{TIME_BARS}' && datum._kind === 'time_all'"
+    time_all_filter = (
+        f"{copy} && p_mode === '{TIME_BARS}' && datum._kind === 'time'"
+        f" && ({curve_shared})"
+    )
     # Every run, seeds included, which is what each curve's mean is taken over --
     # so the seed dropdown does not narrow it either.
     # `(p_mode || '')`, not `p_mode`: a select binding is momentarily null while
@@ -1995,40 +2065,11 @@ def build_spec(
     # cannot drive, so the toggle rebuilds the spec and re-embeds it (see render
     # in RENDER_JS) rather than flipping a signal.
     #
-    # The constant is where the changeover sits. Small values are the ones a log
-    # axis is for, so it is the 10th percentile of the non-zero magnitudes in the
-    # panel -- big enough to keep the noise around zero from filling the axis,
-    # small enough to leave the decades above it spread out.
-    #
-    # One constant for the panel, not one per statistic: the scale is compiled
-    # into the spec, and the statistic is a dropdown that moves under it. A panel
-    # whose statistics differ by orders of magnitude gets a changeover that suits
-    # whichever of them dominates the tenth percentile.
-    def symlog_constant(values):
-        """The threshold a symlog axis stays linear within, from the data itself,
-        or 1 when the statistic has nothing to go on."""
-
-        magnitudes = np.abs(values[np.isfinite(values) & (values != 0)])
-        if not magnitudes.size:
-            return 1.0
-        return float(max(np.percentile(magnitudes, 10), np.finfo(float).tiny))
-
+    # The constant comes from the rows, in panel_data.
     y_scale = {"zero": False}
-    if log_axis:
-        # Minutes and the units of the statistic on one scale: the layers of a
-        # cell share it, so the constant cannot differ per mode. The changeover
-        # is taken per field and the smaller of them kept, rather than over the
-        # two poured together: a curve contributes a point per step and a timing
-        # row contributes one, so a pooled percentile would be the curves' alone
-        # and the timing bars would sit in whatever part of the axis was left.
-        # The smaller constant leaves both sets of magnitudes above it.
-        constants = [
-            symlog_constant(long_df[f].to_numpy(dtype=float))
-            for f in ("mean", "time") if f in long_df
-        ]
-        if constants:
-            y_scale["type"] = "symlog"
-            y_scale["constant"] = min(constants)
+    if log_axis and panel["symlog_constant"] is not None:
+        y_scale["type"] = "symlog"
+        y_scale["constant"] = panel["symlog_constant"]
     y_axis = {
         # Minutes in the timing mode and the statistic's own units everywhere
         # else. Nothing else on the cell says which, and the two are not
@@ -2048,22 +2089,44 @@ def build_spec(
     # from the lowest configuration to the highest.
     y_resolve = "shared" if same_y else "independent"
 
-    def layer(filt, mark, y, tooltip=None, window=0, calc=(), **encoding):
+    def layer(filt, mark, y, tooltip=None, smooth=False, calc=(), **encoding):
+        """Return one mark's layer. `filt` is its filter expression, or None for a
+        mark inside a group whose parent filters (see `group`)."""
+
         fields = [y] + ([encoding["y2"]["field"]] if "y2" in encoding else [])
-        transforms = [{"filter": filt}]
-        if window:
-            # The moving average, computed in the page over the points either side
-            # rather than carried in the data. `as` writes back over the field, so
-            # nothing downstream has to know whether it was smoothed. Grouping by
-            # curve and run keeps one run's window off its neighbours.
+        transforms = [{"filter": filt}] if filt else []
+        if smooth:
+            # The moving average, computed in the page over the `p_smooth` points
+            # either side rather than carried in the data; at 0 it is the raw
+            # curve. Each field is averaged into `_smooth_<field>`, which the
+            # encoding and the tooltip read: the window runs again on the same
+            # rows whenever the slider moves, and reads its input fields as they
+            # are, unsmoothed. Grouping by curve and run keeps one run's window
+            # off its neighbours.
             transforms.append({
                 "window": [
-                    {"op": "mean", "field": f, "as": f} for f in fields
+                    {"op": "mean", "field": f, "as": f"_smooth_{f}"} for f in fields
                 ],
-                "frame": [-window, window],
+                "frame": [{"signal": "-p_smooth"}, {"signal": "p_smooth"}],
                 "sort": [{"field": "x"}],
                 "groupby": ["_curve", "_run"],
             })
+            y = f"_smooth_{y}"
+            if "y2" in encoding:
+                encoding["y2"] = {
+                    **encoding["y2"],
+                    "field": f"_smooth_{encoding['y2']['field']}",
+                }
+            if tooltip:
+                tooltip = [
+                    {
+                        **t,
+                        "field": f"_smooth_{t['field']}",
+                        "title": t.get("title", t["field"]),
+                    }
+                    if t["field"] in fields else t
+                    for t in tooltip
+                ]
         calcs = list(calc)
         enc = {
             # Bars and violins are placed in training steps too, but at positions
@@ -2090,7 +2153,7 @@ def build_spec(
                 "type": "nominal",
                 "title": None,
                 "scale": {"domain": curve_domain},
-                "legend": {"values": curve_labels},
+                "legend": {"values": curve_labels, "labelExpr": LEGEND_LABEL_EXPR},
             },
             **encoding,
         }
@@ -2103,18 +2166,77 @@ def build_spec(
 
         return [{"field": f, "type": t, **rest} for f, t, rest in fields]
 
-    def curve_layers(index, span):
-        """The band, the mean and the per-seed lines at one smoothing window.
+    def group(filt, *layers):
+        """Return `layers` under a parent layer that filters on `filt` and does
+        nothing else.
 
-        Only the window the slider is on has any data; the rest filter to nothing.
-        The zoom bindings ride on the unsmoothed mean line and only there: every
-        layer they sit on instantiates them, and two instances collide on the
-        signal names Vega gives them. Scales are shared within a block, so a block
-        moves as a whole and blocks move independently of each other."""
+        Vega copies every row a dataset receives from its source when one of the
+        dataset's transforms adds or overwrites a field, before any filter of its
+        own runs. A parent that only filters is a dataset that copies nothing,
+        and the layers under it copy only the rows it passes."""
 
-        picked = f"({{}}) && p_smooth === {span}"
+        return {"transform": [{"filter": filt}], "layer": list(layers)}
+
+    # The rows any layer can draw under the "Show" mode and the statistic on
+    # screen, and the anchors (see below), which every mode reads. Every layer of
+    # a cell sits under one parent filtering on this (see `group`), so the rows of
+    # the other modes and of the other statistic are never copied. A timing row
+    # carries no statistic (see `time_filter`).
+    mode_rows = (
+        "datum._anchor === 1 || ("
+        "(datum._kind === 'time' || datum.statistic === p_statistic) && ("
+        f"({curve_mode} && indexof(['agg', 'iqm', 'seed'], datum._kind) >= 0)"
+        f" || (p_mode === '{AUC_BARS}' && datum._kind === 'auc')"
+        f" || (p_mode === '{TIME_BARS}' && datum._kind === 'time')"
+        f" || (indexof(p_mode || '', '{VIOLIN_PREFIX}') === 0"
+        " && datum._kind === 'violin')"
+        "))"
+    )
+
+    def pooled_average(value, lo, hi, groupby, keep=()):
+        """Return the transforms that average the rows reaching a pooled cell into
+        one per `groupby` value. `value` becomes the mean of their values, and
+        `lo` and `hi` the interval of the mean of independent estimates,
+        sqrt(sum(h_i ** 2)) / n for the n half-widths h_i, taken below and above
+        the mean separately. `n_curves` is how many rows each mean is over, and
+        each field of `keep` carries its lowest value through."""
+
+        return [
+            {"calculate": f"pow(datum.{value} - datum.{lo}, 2)", "as": "_lo2"},
+            {"calculate": f"pow(datum.{hi} - datum.{value}, 2)", "as": "_hi2"},
+            {
+                # The facet adds its own fields to the groupby, so the average is
+                # per cell.
+                "aggregate": [
+                    {"op": "mean", "field": value, "as": value},
+                    {"op": "sum", "field": "_lo2", "as": "_lo2"},
+                    {"op": "sum", "field": "_hi2", "as": "_hi2"},
+                    {"op": "valid", "field": value, "as": "n_curves"},
+                    *[{"op": "min", "field": f, "as": f} for f in keep],
+                ],
+                "groupby": list(groupby),
+            },
+            {
+                "calculate": f"datum.{value} - sqrt(datum._lo2) / datum.n_curves",
+                "as": lo,
+            },
+            {
+                "calculate": f"datum.{value} + sqrt(datum._hi2) / datum.n_curves",
+                "as": hi,
+            },
+        ]
+
+    def curve_layers(index):
+        """The band, the mean and the per-seed lines, smoothed over the window
+        the slider is on.
+
+        The zoom bindings ride on the mean line and only there: every layer they
+        sit on instantiates them, and two instances collide on the signal names
+        Vega gives them. Scales are shared within a block, so a block moves as a
+        whole and blocks move independently of each other."""
+
         line = layer(
-            picked.format(agg_filter),
+            None,
             {"type": "line", "clip": True},
             "mean",
             tooltip(
@@ -2126,75 +2248,80 @@ def build_spec(
                 # width and is drawn from a single run.
                 ("alive", "quantitative", {"title": "seeds alive"}),
             ),
-            window=span,
+            smooth=True,
         )
-        if span == SMOOTH_SPANS[0]:
-            line = {
-                **line,
-                "params": [
-                    {
-                        "name": f"zoom_x{index}",
-                        "select": {
-                            "type": "interval",
-                            "encodings": ["x"],
-                            "zoom": "wheel![!event.shiftKey]",
-                            "translate": (
-                                "[mousedown[!event.shiftKey], window:mouseup] "
-                                "> window:mousemove!"
-                            ),
-                        },
-                        "bind": "scales",
+        line = {
+            **line,
+            "params": [
+                {
+                    "name": f"zoom_x{index}",
+                    "select": {
+                        "type": "interval",
+                        "encodings": ["x"],
+                        "zoom": "wheel![!event.shiftKey]",
+                        "translate": (
+                            "[mousedown[!event.shiftKey], window:mouseup] "
+                            "> window:mousemove!"
+                        ),
                     },
-                    {
-                        # One name across the blocks when they share the y scale:
-                        # the scale follows a single selection, and a block
-                        # zooming under another name would move nothing.
-                        "name": "zoom_y" if same_y else f"zoom_y{index}",
-                        "select": {
-                            "type": "interval",
-                            "encodings": ["y"],
-                            "zoom": "wheel![event.shiftKey]",
-                            "translate": (
-                                "[mousedown[event.shiftKey], window:mouseup] "
-                                "> window:mousemove!"
-                            ),
-                        },
-                        "bind": "scales",
+                    "bind": "scales",
+                },
+                {
+                    # One name across the blocks when they share the y scale:
+                    # the scale follows a single selection, and a block
+                    # zooming under another name would move nothing.
+                    "name": "zoom_y" if same_y else f"zoom_y{index}",
+                    "select": {
+                        "type": "interval",
+                        "encodings": ["y"],
+                        "zoom": "wheel![event.shiftKey]",
+                        "translate": (
+                            "[mousedown[event.shiftKey], window:mouseup] "
+                            "> window:mousemove!"
+                        ),
                     },
-                ],
-            }
+                    "bind": "scales",
+                },
+            ],
+        }
         return [
-            layer(
-                picked.format(agg_filter),
-                {"type": "area", "opacity": 0.2, "clip": True},
-                "ci_lo",
-                y2={"field": "ci_hi"},
-                window=span,
-            ),
-            line,
-            # The "Curves IQM" mode: the same band and line, of the IQM.
-            layer(
-                picked.format(iqm_filter),
-                {"type": "area", "opacity": 0.2, "clip": True},
-                "iqm_lo",
-                y2={"field": "iqm_hi"},
-                window=span,
-            ),
-            layer(
-                picked.format(iqm_filter),
-                {"type": "line", "clip": True},
-                "iqm",
-                tooltip(
-                    ("_curve", "nominal", {"title": "curve"}),
-                    ("x", "quantitative", {"title": "step"}),
-                    ("iqm", "quantitative", {"title": "IQM", "format": ".3f"}),
+            group(
+                agg_filter,
+                layer(
+                    None,
+                    {"type": "area", "opacity": 0.2, "clip": True},
+                    "ci_lo",
+                    y2={"field": "ci_hi"},
+                    smooth=True,
                 ),
-                window=span,
+                line,
+            ),
+            # The "Curves IQM" mode: the same band and line, of the IQM.
+            group(
+                iqm_filter,
+                layer(
+                    None,
+                    {"type": "area", "opacity": 0.2, "clip": True},
+                    "iqm_lo",
+                    y2={"field": "iqm_hi"},
+                    smooth=True,
+                ),
+                layer(
+                    None,
+                    {"type": "line", "clip": True},
+                    "iqm",
+                    tooltip(
+                        ("_curve", "nominal", {"title": "curve"}),
+                        ("x", "quantitative", {"title": "step"}),
+                        ("iqm", "quantitative", {"title": "IQM", "format": ".3f"}),
+                    ),
+                    smooth=True,
+                ),
             ),
             # detail: keep each run's path separate instead of letting
             # Vega-Lite join runs that share a color.
             layer(
-                picked.format(seed_filter),
+                seed_filter,
                 {"type": "line", "clip": True, "opacity": 0.7, "strokeWidth": 1},
                 "value",
                 tooltip(
@@ -2203,173 +2330,221 @@ def build_spec(
                     ("x", "quantitative", {"title": "step"}),
                     ("value", "quantitative", {"format": ".3f"}),
                 ),
-                window=span,
+                smooth=True,
                 detail={"field": "_run", "type": "nominal"},
             ),
         ]
 
     def block_spec(index, label):
-        return {
-            "title": label or None,
-            # Position, not title: an entry that pins nothing has no title, and two
-            # of them would otherwise select each other's rows.
-            #
-            # Everything else the dropdowns decide is filtered inside the marks,
+        block = {
+            # Anchored to the cells, so every block's title starts at its first
+            # column whatever the width of its row headers.
+            "title": {"text": label, "anchor": "start", "frame": "group"},
+            # The block's own rows, named by its sweep entry's index (see
+            # panel_data).
+            "data": {"name": f"block_{index}"},
+            # Everything the dropdowns decide is filtered inside the marks,
             # so a cell empties rather than leaving the grid. The pooled column
             # stays in every mode for the same reason: taking it away changes the
             # facet's own columns, and the only way to do that is to rebuild the
             # view -- three seconds against the one it costs to leave an empty
             # cell at the end of each row.
-            "transform": [{"filter": f"datum._block === {index}"}],
+            #
+            # Every curve, area and timing row is flattened into a second copy
+            # with `_col` set to the pooled column, so the pooled layers average
+            # whatever the dropdowns leave of the row. The copies are made in the
+            # page, so they take memory in the browser and no space in the file.
+            "transform": [
+                {
+                    "calculate": (
+                        "indexof(['agg', 'iqm', 'auc', 'time'], datum._kind) >= 0"
+                        f" ? [datum._col, '{ALL_COL}'] : [datum._col]"
+                    ),
+                    "as": "_cols",
+                },
+                {"flatten": ["_cols"], "as": ["_col"]},
+            ],
             "facet": {
                 "row": {
                     "field": "_row",
                     "type": "nominal",
                     "title": None,
-                    "header": {"labelAngle": 0, "labelAlign": "left"},
+                    "header": {
+                        "labelAngle": 0,
+                        "labelAlign": "left",
+                        "labelExpr": HEADER_LINES,
+                    },
                 },
                 "column": {
                     "field": "_col",
                     "type": "nominal",
                     "title": None,
                     "sort": col_orders.get(index, "ascending"),
+                    "header": {"labelExpr": HEADER_LINES},
                 },
             },
             "spec": {
                 "width": CELL_WIDTH,
                 "height": CELL_HEIGHT,
                 "layer": [
-                    # One set of curve layers per smoothing window. A window
-                    # transform's frame is fixed when the spec is written, so the
-                    # slider chooses between layers rather than resizing one --
-                    # every layer but the selected one filters to nothing, which
-                    # costs spec text rather than a copy of the data per window.
-                    *[
-                        spec
-                        for span in SMOOTH_SPANS
-                        for spec in curve_layers(index, span)
-                    ],
+                    # The curve layers, whose window frame follows the slider.
+                    *curve_layers(index),
                     # The bars the --auc figure draws, on the same grid and the
                     # same scales: one bar per curve in its own colour with a black
                     # edge, and a black rule over the confidence interval. They
                     # stand at `bar_at`, i.e. in training steps, and carry their
                     # width as x/x2 rather than a pixel size, so a zoomed or
                     # resized view spaces them the way it spaces everything else.
-                    layer(
+                    group(
                         auc_filter,
-                        {
-                            "type": "bar",
-                            "stroke": "black",
-                            "strokeWidth": 0.6,
-                            "clip": True,
-                        },
-                        "auc",
-                        tooltip(
-                            ("_curve", "nominal", {"title": "curve"}),
-                            (
-                                "auc",
-                                "quantitative",
-                                {"title": "area", "format": ".3f"},
+                        layer(
+                            None,
+                            {
+                                "type": "bar",
+                                "stroke": "black",
+                                "strokeWidth": 0.6,
+                                "clip": True,
+                            },
+                            "auc",
+                            tooltip(
+                                ("_curve", "nominal", {"title": "curve"}),
+                                (
+                                    "auc",
+                                    "quantitative",
+                                    {"title": "area", "format": ".3f"},
+                                ),
+                                ("n_seeds", "quantitative", {"title": "seeds"}),
                             ),
-                            ("n_seeds", "quantitative", {"title": "seeds"}),
+                            calc=[
+                                {"calculate": bar_at(-1), "as": "_bar_lo"},
+                                {"calculate": bar_at(1), "as": "_bar_hi"},
+                            ],
+                            x={
+                                "field": "_bar_lo",
+                                "type": "quantitative",
+                                "title": None,
+                                "scale": x_scale,
+                            },
+                            x2={"field": "_bar_hi"},
+                            # Where the bar starts (see the floor in the main
+                            # loop).
+                            y2={"field": "auc_base"},
                         ),
-                        calc=[
-                            {"calculate": bar_at(-1), "as": "_bar_lo"},
-                            {"calculate": bar_at(1), "as": "_bar_hi"},
-                        ],
-                        x={
-                            "field": "_bar_lo",
-                            "type": "quantitative",
-                            "title": None,
-                            "scale": x_scale,
-                        },
-                        x2={"field": "_bar_hi"},
-                        # Where the bar starts (see the floor in the main loop).
-                        y2={"field": "auc_base"},
-                    ),
-                    layer(
-                        auc_filter,
-                        {"type": "rule", "clip": True, "strokeWidth": 0.8},
-                        "auc_lo",
-                        y2={"field": "auc_hi"},
-                        calc=[{"calculate": bar_at(0), "as": "_bar_mid"}],
-                        x={
-                            "field": "_bar_mid",
-                            "type": "quantitative",
-                            "title": None,
-                            "scale": x_scale,
-                        },
-                        color={"value": "black"},
+                        layer(
+                            None,
+                            {"type": "rule", "clip": True, "strokeWidth": 0.8},
+                            "auc_lo",
+                            y2={"field": "auc_hi"},
+                            calc=[{"calculate": bar_at(0), "as": "_bar_mid"}],
+                            x={
+                                "field": "_bar_mid",
+                                "type": "quantitative",
+                                "title": None,
+                                "scale": x_scale,
+                            },
+                            color={"value": "black"},
+                        ),
                     ),
                     # The wall-clock bars, in the same slots and drawn the same
                     # way: the height is minutes rather than the units of the y
                     # axis, so the only thing that says which is which is the
                     # "Show" dropdown they are chosen from.
-                    layer(
+                    group(
                         time_filter,
-                        {
-                            "type": "bar",
-                            "stroke": "black",
-                            "strokeWidth": 0.6,
-                            "clip": True,
-                        },
-                        "time",
-                        tooltip(
-                            ("_curve", "nominal", {"title": "curve"}),
-                            (
-                                "time",
-                                "quantitative",
-                                {"title": "minutes", "format": ".1f"},
+                        layer(
+                            None,
+                            {
+                                "type": "bar",
+                                "stroke": "black",
+                                "strokeWidth": 0.6,
+                                "clip": True,
+                            },
+                            "time",
+                            tooltip(
+                                ("_curve", "nominal", {"title": "curve"}),
+                                (
+                                    "time",
+                                    "quantitative",
+                                    {"title": "minutes", "format": ".1f"},
+                                ),
+                                (
+                                    "n_times",
+                                    "quantitative",
+                                    {"title": "runs timed"},
+                                ),
                             ),
-                            ("n_times", "quantitative", {"title": "runs timed"}),
+                            calc=[
+                                {"calculate": bar_at(-1), "as": "_bar_lo"},
+                                {"calculate": bar_at(1), "as": "_bar_hi"},
+                            ],
+                            x={
+                                "field": "_bar_lo",
+                                "type": "quantitative",
+                                "title": None,
+                                "scale": x_scale,
+                            },
+                            x2={"field": "_bar_hi"},
+                            y2={"field": "time_base"},
                         ),
-                        calc=[
-                            {"calculate": bar_at(-1), "as": "_bar_lo"},
-                            {"calculate": bar_at(1), "as": "_bar_hi"},
-                        ],
-                        x={
-                            "field": "_bar_lo",
-                            "type": "quantitative",
-                            "title": None,
-                            "scale": x_scale,
-                        },
-                        x2={"field": "_bar_hi"},
-                        y2={"field": "time_base"},
-                    ),
-                    layer(
-                        time_filter,
-                        {"type": "rule", "clip": True, "strokeWidth": 0.8},
-                        "time_lo",
-                        y2={"field": "time_hi"},
-                        calc=[{"calculate": bar_at(0), "as": "_bar_mid"}],
-                        x={
-                            "field": "_bar_mid",
-                            "type": "quantitative",
-                            "title": None,
-                            "scale": x_scale,
-                        },
-                        color={"value": "black"},
+                        layer(
+                            None,
+                            {"type": "rule", "clip": True, "strokeWidth": 0.8},
+                            "time_lo",
+                            y2={"field": "time_hi"},
+                            calc=[{"calculate": bar_at(0), "as": "_bar_mid"}],
+                            x={
+                                "field": "_bar_mid",
+                                "type": "quantitative",
+                                "title": None,
+                                "scale": x_scale,
+                            },
+                            color={"value": "black"},
+                        ),
                     ),
                     # --- The pooled column ------------------------------------
-                    # One curve and two bars, over everything the row holds. All
-                    # three arrive averaged (see pooled_rows), so the layers only
-                    # draw them -- and, being one series rather than a copy of
-                    # every curve, they do not follow the curve dropdowns.
+                    # One curve and two bars, each the average of the copies of
+                    # the row's curves, areas or timings that pass the dropdowns.
                     {
                         "transform": [
                             {"filter": agg_all_filter},
+                            # An IQM copy carries its value and band in fields of
+                            # its own, read here under the mean's names, so one
+                            # set of pooled layers draws either curve mode.
+                            {
+                                "calculate": (
+                                    "datum._kind === 'iqm' ? datum.iqm : datum.mean"
+                                ),
+                                "as": "mean",
+                            },
+                            {
+                                "calculate": (
+                                    "datum._kind === 'iqm'"
+                                    " ? datum.iqm_lo : datum.ci_lo"
+                                ),
+                                "as": "ci_lo",
+                            },
+                            {
+                                "calculate": (
+                                    "datum._kind === 'iqm'"
+                                    " ? datum.iqm_hi : datum.ci_hi"
+                                ),
+                                "as": "ci_hi",
+                            },
+                            # One point per x, over the curves that HAVE a point
+                            # there, so where one of them ends the line steps to
+                            # the average of the rest. `n_curves` says how many,
+                            # in the tooltip.
+                            *pooled_average("mean", "ci_lo", "ci_hi", ["x"]),
                             # Smoothed like every other curve. The slider moves
                             # one signal, and a layer that does not read it is a
                             # curve that stays jagged while its neighbours settle.
-                            # One window here rather than a layer per span: this
-                            # is a single averaged line, so the frame can be a
-                            # signal instead of being written out per width.
                             # An empty groupby, not a missing one: the facet
                             # pushes its own fields into it, and Vega-Lite reads
                             # the key to do it, so leaving it out is a crash.
+                            # Averaged into `_smooth_<field>`, as in `layer`.
                             {
                                 "window": [
-                                    {"op": "mean", "field": f, "as": f}
+                                    {"op": "mean", "field": f, "as": f"_smooth_{f}"}
                                     for f in ("mean", "ci_lo", "ci_hi")
                                 ],
                                 "frame": [
@@ -2396,12 +2571,12 @@ def build_spec(
                                         "scale": x_scale,
                                     },
                                     "y": {
-                                        "field": "ci_lo",
+                                        "field": "_smooth_ci_lo",
                                         "type": "quantitative",
                                         "scale": y_scale,
                                         "axis": y_axis,
                                     },
-                                    "y2": {"field": "ci_hi"},
+                                    "y2": {"field": "_smooth_ci_hi"},
                                 },
                             },
                             {
@@ -2418,7 +2593,7 @@ def build_spec(
                                         "scale": x_scale,
                                     },
                                     "y": {
-                                        "field": "mean",
+                                        "field": "_smooth_mean",
                                         "type": "quantitative",
                                         "scale": y_scale,
                                         "axis": y_axis,
@@ -2426,9 +2601,9 @@ def build_spec(
                                     "tooltip": tooltip(
                                         ("x", "quantitative", {"title": "step"}),
                                         (
-                                            "mean",
+                                            "_smooth_mean",
                                             "quantitative",
-                                            {"format": ".3f"},
+                                            {"title": "mean", "format": ".3f"},
                                         ),
                                         # How many of the row's curves reach
                                         # this point: where it drops, the line
@@ -2447,6 +2622,13 @@ def build_spec(
                     {
                         "transform": [
                             {"filter": auc_all_filter},
+                            *pooled_average(
+                                "auc",
+                                "auc_lo",
+                                "auc_hi",
+                                [],
+                                keep=["auc_base"],
+                            ),
                             # One bar, in the middle of the span the others share.
                             {
                                 "calculate": f"{v_mid} - 0.4 * {bar_step}",
@@ -2516,12 +2698,19 @@ def build_spec(
                             },
                         ],
                     },
-                    # The row's own timing bar, averaged over every curve it
-                    # holds, in the middle of the same span the pooled area bar
-                    # stands in.
+                    # The row's own timing bar, averaged over the curves of it
+                    # the dropdowns leave, in the middle of the same span the
+                    # pooled area bar stands in.
                     {
                         "transform": [
                             {"filter": time_all_filter},
+                            *pooled_average(
+                                "time",
+                                "time_lo",
+                                "time_hi",
+                                [],
+                                keep=["time_base"],
+                            ),
                             {
                                 "calculate": f"{v_mid} - 0.4 * {bar_step}",
                                 "as": "_bar_lo",
@@ -2621,204 +2810,203 @@ def build_spec(
                     # x/x2 about the middle of the span, so the shape is symmetric
                     # and every violin is the same width -- Vega-Lite's stacking
                     # would decide both from the data instead.
-                    {
-                        "transform": [
-                            {"filter": violin_filter},
-                            *violin_scores,
-                            {"calculate": "datum.score", "as": "_score"},
-                            # An empty groupby, not a missing one: the facet
-                            # pushes its own fields into it, which is what makes
-                            # this one density per cell -- and Vega-Lite reads
-                            # the key to do it, so leaving it out is a crash.
-                            {
-                                "density": "_score",
-                                "steps": 64,
-                                "as": ["_v", "_d"],
-                                "groupby": [],
+                    group(
+                        violin_filter,
+                        {
+                            "transform": [
+                                *violin_scores,
+                                {"calculate": "datum.score", "as": "_score"},
+                                # An empty groupby, not a missing one: the facet
+                                # pushes its own fields into it, which is what
+                                # makes this one density per cell -- and
+                                # Vega-Lite reads the key to do it, so leaving it
+                                # out is a crash.
+                                {
+                                    "density": "_score",
+                                    "steps": 64,
+                                    "as": ["_v", "_d"],
+                                    "groupby": [],
+                                },
+                                {
+                                    "joinaggregate": [
+                                        {"op": "max", "field": "_d", "as": "_dmax"},
+                                    ],
+                                    "groupby": [],
+                                },
+                                {
+                                    "calculate":
+                                        f"{v_mid} - datum._d / datum._dmax * {v_half}",
+                                    "as": "_v_lo",
+                                },
+                                {
+                                    "calculate":
+                                        f"{v_mid} + datum._d / datum._dmax * {v_half}",
+                                    "as": "_v_hi",
+                                },
+                            ],
+                            "mark": {
+                                "type": "area",
+                                "orient": "horizontal",
+                                "opacity": 0.55,
+                                "stroke": "#333",
+                                "strokeWidth": 0.6,
+                                "clip": True,
                             },
-                            {
-                                "joinaggregate": [
-                                    {"op": "max", "field": "_d", "as": "_dmax"},
-                                ],
-                                "groupby": [],
+                            "encoding": {
+                                "y": {
+                                    "field": "_v",
+                                    "type": "quantitative",
+                                    "scale": y_scale,
+                                    "axis": y_axis,
+                                },
+                                "x": {
+                                    "field": "_v_lo",
+                                    "type": "quantitative",
+                                    "title": None,
+                                    "scale": x_scale,
+                                },
+                                "x2": {"field": "_v_hi"},
+                                "color": {"value": "#7f7f7f"},
                             },
-                            {
-                                "calculate":
-                                    f"{v_mid} - datum._d / datum._dmax * {v_half}",
-                                "as": "_v_lo",
-                            },
-                            {
-                                "calculate":
-                                    f"{v_mid} + datum._d / datum._dmax * {v_half}",
-                                "as": "_v_hi",
-                            },
-                        ],
-                        "mark": {
-                            "type": "area",
-                            "orient": "horizontal",
-                            "opacity": 0.55,
-                            "stroke": "#333",
-                            "strokeWidth": 0.6,
-                            "clip": True,
                         },
-                        "encoding": {
-                            "y": {
-                                "field": "_v",
-                                "type": "quantitative",
-                                "scale": y_scale,
-                                "axis": y_axis,
+                        # The quartiles of the curve means, or of the runs under
+                        # --all_seeds, down the middle of it and their median
+                        # across them.
+                        {
+                            "transform": [
+                                *violin_scores,
+                                {"calculate": "datum.score", "as": "_score"},
+                                {
+                                    "aggregate": [
+                                        {"op": "q1", "field": "_score", "as": "_q1"},
+                                        {"op": "q3", "field": "_score", "as": "_q3"},
+                                        {
+                                            "op": "median",
+                                            "field": "_score",
+                                            "as": "_med",
+                                        },
+                                    ],
+                                    "groupby": [],
+                                },
+                                {"calculate": v_mid, "as": "_v_mid"},
+                                {
+                                    "calculate": f"{v_mid} - 0.035 * ({x_len})",
+                                    "as": "_m_lo",
+                                },
+                                {
+                                    "calculate": f"{v_mid} + 0.035 * ({x_len})",
+                                    "as": "_m_hi",
+                                },
+                            ],
+                            "layer": [
+                                {
+                                    "mark": {
+                                        "type": "rule",
+                                        "strokeWidth": 2,
+                                        "color": "#d62728",
+                                        "clip": True,
+                                    },
+                                    "encoding": {
+                                        "y": {
+                                            "field": "_q1",
+                                            "type": "quantitative",
+                                            "scale": y_scale,
+                                            "axis": y_axis,
+                                        },
+                                        "y2": {"field": "_q3"},
+                                        "x": {
+                                            "field": "_v_mid",
+                                            "type": "quantitative",
+                                            "title": None,
+                                            "scale": x_scale,
+                                        },
+                                    },
+                                },
+                                {
+                                    "mark": {
+                                        "type": "rule",
+                                        "strokeWidth": 3,
+                                        "color": "black",
+                                        "clip": True,
+                                    },
+                                    "encoding": {
+                                        "y": {
+                                            "field": "_med",
+                                            "type": "quantitative",
+                                            "scale": y_scale,
+                                            "axis": y_axis,
+                                        },
+                                        "x": {
+                                            "field": "_m_lo",
+                                            "type": "quantitative",
+                                            "title": None,
+                                            "scale": x_scale,
+                                        },
+                                        "x2": {"field": "_m_hi"},
+                                    },
+                                },
+                            ],
+                        },
+                        # The curve means themselves, or the runs under
+                        # --all_seeds, at the height each scored: a density drawn
+                        # over six points looks like a distribution it has not
+                        # earned. Which curve a dot belongs to is in its tooltip
+                        # -- the dots are one colour.
+                        layer(
+                            None,
+                            {
+                                "type": "point",
+                                "filled": True,
+                                "size": 14,
+                                "opacity": 0.7,
+                                "stroke": "black",
+                                "strokeWidth": 0.6,
+                                "clip": True,
                             },
-                            "x": {
-                                "field": "_v_lo",
+                            "score",
+                            tooltip(
+                                ("_curve", "nominal", {"title": "curve"}),
+                                (
+                                    "score",
+                                    "quantitative",
+                                    {"title": "score", "format": ".3f"},
+                                ),
+                            ) if args.all_seeds else tooltip(
+                                ("_curve", "nominal", {"title": "curve"}),
+                                (
+                                    "score",
+                                    "quantitative",
+                                    {"title": "mean score", "format": ".3f"},
+                                ),
+                                ("_n", "quantitative", {"title": "runs"}),
+                            ),
+                            calc=[
+                                *violin_scores,
+                                {"calculate": jitter, "as": "_dot_x"},
+                            ],
+                            x={
+                                "field": "_dot_x",
                                 "type": "quantitative",
                                 "title": None,
                                 "scale": x_scale,
                             },
-                            "x2": {"field": "_v_hi"},
-                            "color": {"value": "#7f7f7f"},
-                        },
-                    },
-                    # The quartiles of the curve means, or of the runs under
-                    # --all_seeds, down the middle of it and their median across
-                    # them.
-                    {
-                        "transform": [
-                            {"filter": violin_filter},
-                            *violin_scores,
-                            {"calculate": "datum.score", "as": "_score"},
-                            {
-                                "aggregate": [
-                                    {"op": "q1", "field": "_score", "as": "_q1"},
-                                    {"op": "q3", "field": "_score", "as": "_q3"},
-                                    {
-                                        "op": "median",
-                                        "field": "_score",
-                                        "as": "_med",
-                                    },
-                                ],
-                                "groupby": [],
-                            },
-                            {"calculate": v_mid, "as": "_v_mid"},
-                            {"calculate": f"{v_mid} - 0.035 * ({x_len})", "as": "_m_lo"},
-                            {"calculate": f"{v_mid} + 0.035 * ({x_len})", "as": "_m_hi"},
-                        ],
-                        "layer": [
-                            {
-                                "mark": {
-                                    "type": "rule",
-                                    "strokeWidth": 2,
-                                    "color": "#d62728",
-                                    "clip": True,
-                                },
-                                "encoding": {
-                                    "y": {
-                                        "field": "_q1",
-                                        "type": "quantitative",
-                                        "scale": y_scale,
-                                        "axis": y_axis,
-                                    },
-                                    "y2": {"field": "_q3"},
-                                    "x": {
-                                        "field": "_v_mid",
-                                        "type": "quantitative",
-                                        "title": None,
-                                        "scale": x_scale,
-                                    },
-                                },
-                            },
-                            {
-                                "mark": {
-                                    "type": "rule",
-                                    "strokeWidth": 3,
-                                    "color": "black",
-                                    "clip": True,
-                                },
-                                "encoding": {
-                                    "y": {
-                                        "field": "_med",
-                                        "type": "quantitative",
-                                        "scale": y_scale,
-                                        "axis": y_axis,
-                                    },
-                                    "x": {
-                                        "field": "_m_lo",
-                                        "type": "quantitative",
-                                        "title": None,
-                                        "scale": x_scale,
-                                    },
-                                    "x2": {"field": "_m_hi"},
-                                },
-                            },
-                        ],
-                    },
-                    # The curve means themselves, or the runs under --all_seeds,
-                    # at the height each scored: a density drawn over six points
-                    # looks like a distribution it has not earned. Which curve a
-                    # dot belongs to is in its tooltip -- the dots are one colour.
-                    layer(
-                        violin_filter,
-                        {
-                            "type": "point",
-                            "filled": True,
-                            "size": 14,
-                            "opacity": 0.7,
-                            "stroke": "black",
-                            "strokeWidth": 0.6,
-                            "clip": True,
-                        },
-                        "score",
-                        tooltip(
-                            ("_curve", "nominal", {"title": "curve"}),
-                            (
-                                "score",
-                                "quantitative",
-                                {"title": "score", "format": ".3f"},
-                            ),
-                        ) if args.all_seeds else tooltip(
-                            ("_curve", "nominal", {"title": "curve"}),
-                            (
-                                "score",
-                                "quantitative",
-                                {"title": "mean score", "format": ".3f"},
-                            ),
-                            ("_n", "quantitative", {"title": "runs"}),
+                            color={"value": "white"},
                         ),
-                        calc=[
-                            *violin_scores,
-                            {"calculate": jitter, "as": "_dot_x"},
-                        ],
-                        x={
-                            "field": "_dot_x",
-                            "type": "quantitative",
-                            "title": None,
-                            "scale": x_scale,
-                        },
-                        color={"value": "white"},
                     ),
                 ],
             },
             "resolve": {"scale": {"y": y_resolve, "color": "shared"}},
         }
-
-    # A row is an aggregate, a seed's curve, an area, or a timing, and each
-    # carries only its own fields -- so every row would be written with a NaN in
-    # the fields of the others, about 60% of the page here, and an object no JSON
-    # parser will read. An entry that is not there means the same thing to Vega
-    # as one that is NaN: invalid, and filtered out of the mark. NaN is the only
-    # value that fails `v == v`.
-    #
-    # Built only for the spec that keeps it. The log-axis and same-y variants
-    # differ in a scale and are written without their data (the page hands them
-    # the base spec's), so doing this for them would walk the largest object in
-    # the program to throw the answer away.
-    values = [] if log_axis or same_y else [
-        {k: v for k, v in record.items() if v == v}
-        for record in long_df.to_dict(orient="records")
-    ] + anchors
+        # Every layer of a cell under one parent filtering on the mode and the
+        # statistic on screen (see `mode_rows`).
+        block["spec"]["layer"] = [group(mode_rows, *block["spec"]["layer"])]
+        return block
 
     return {
         "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
-        "data": {"values": values},
+        # The same lists in every variant of the panel. The log-axis and same-y
+        # variants are written without them (see where the panels are built).
+        "datasets": panel["datasets"],
         "params": params,
         "vconcat": [block_spec(i, label) for i, label in block_labels],
         "resolve": {"scale": {"y": y_resolve, "color": "shared"}},
@@ -2831,462 +3019,488 @@ def build_spec(
     }
 
 
-parquet_path = os.path.join(args.folder, args.parquet)
-df = pd.read_parquet(parquet_path)
-vprint(f"\nLoaded parquet file from: {parquet_path}")
-if all(isinstance(c, str) and c.startswith("(") for c in df.columns):
-    df.columns = pd.MultiIndex.from_tuples([literal_eval(c) for c in df.columns])
+# The worker processes of compose_configs re-import this module under the spawn
+# start method, and they need only the definitions above.
+if __name__ == "__main__":
+    parquet_path = os.path.join(args.folder, args.parquet)
+    df = pd.read_parquet(parquet_path)
+    vprint(f"\nLoaded parquet file from: {parquet_path}")
+    if all(isinstance(c, str) and c.startswith("(") for c in df.columns):
+        df.columns = pd.MultiIndex.from_tuples([literal_eval(c) for c in df.columns])
 
-global_sweep, sweep = load_sweep(args.sweep)
-vprint(
-    f"Sweep {args.sweep}: {len(sweep)} block(s), "
-    f"curves from {list(global_sweep)}"
-)
-
-# Labels are decided over the whole set of hyperparameters at once: a name is the
-# last dotted segment where that is unique and longer where it is not, so every
-# key that will ever be labeled has to be here -- the data's columns and the
-# sweep's keys, which need not be columns.
-LABELS = hyperparameter_to_label(
-    sorted(
-        {c[1] for c in df.columns if c[0] == "hyperparameter"}
-        | set(global_sweep)
-        | {k for entry in sweep for k in entry}
-    )
-)
-
-swept = swept_keys(global_sweep, sweep)
-
-env_configs = load_config_group(args.environments) if args.environments else {}
-df[ENV] = (
-    assign_configs(df, env_configs, swept) if env_configs
-    else df[ENV_ID].map(value_str)
-)
-
-algo_configs = load_config_group(args.algorithms) if args.algorithms else {}
-if algo_configs:
-    df[ALGO] = assign_configs(
-        df, algo_configs, swept, overridden_by=(df[ENV], env_configs)
+    global_sweep, sweep = load_sweep(args.sweep)
+    vprint(
+        f"Sweep {args.sweep}: {len(sweep)} block(s), "
+        f"curves from {list(global_sweep)}"
     )
 
-for pairs, flag, keep in (
-    (args.include, "--include", True),
-    (args.exclude, "--exclude", False),
-):
-    try:
-        df, filter_messages = apply_filters(df, pairs, flag, keep)
-    except ValueError as e:
-        parser.error(str(e))
-    for message in filter_messages:
-        vprint(message)
-
-# Only the environments the sweep declares. The parquet file holds whatever ran
-# in the folder, and a sweep that names two of them is a figure about those two.
-#
-# An entry that declares no environment of its own and finds none in
-# global_sweep constrains none of them, so there is nothing to filter by and the
-# data decides as before -- the same reading `declared_rows` gives an entry with
-# no `environment` key. `declared_envs` stays None there, so what follows can
-# tell "declared nothing" from "declared these".
-#
-# Matched on the stem, as the sweep names an environment by its config file
-# while an overridden run is labeled `<stem> (key=value)`.
-declared_envs = None
-# Nothing left to filter, and nothing the sweep did: --include/--exclude emptied
-# the frame, and the exit below would put the sweep's name to their doing.
-if not df.empty:
-    declared_envs = declared_environments(sweep, global_sweep)
-    if declared_envs is None:
-        vprint(
-            "\nAt least one sweep entry declares no environment, so every "
-            "environment in the data is plotted."
+    # Labels are decided over the whole set of hyperparameters at once: a name is the
+    # last dotted segment where that is unique and longer where it is not, so every
+    # key that will ever be labeled has to be here -- the data's columns and the
+    # sweep's keys, which need not be columns.
+    LABELS = hyperparameter_to_label(
+        sorted(
+            {c[1] for c in df.columns if c[0] == "hyperparameter"}
+            | set(global_sweep)
+            | {k for entry in sweep for k in entry}
         )
-    df = keep_declared_environments(df, declared_envs, "plotted")
-
-# Only the runs the sweep composes.
-df = keep_composed_runs(df, sweep, global_sweep, "plotted", vprint)
-
-# The y limits a labels file can carry are left out on purpose: an explicit domain
-# overrides a scale-bound zoom, and the y axis would stop moving.
-
-envs_present = sorted(df[ENV].unique(), key=str)
-vprint(f"\n{len(envs_present)} environment(s) found: {envs_present}")
-
-# The grid. `curves=True`: the keys `global_sweep` declares become the curve
-# axes, a line per combination drawn over each other in one cell, which is the
-# dimension interactive_heatmaps.py spends on a dropdown instead.
-layout = SweepLayout(df, sweep, global_sweep, LABELS, curves=True, vprint=vprint)
-
-# The same root every plotting script writes under, so one data directory holds
-# all of their output side by side.
-out_dir = os.path.join(args.folder, "plots")
-os.makedirs(out_dir, exist_ok=True)
-# Browser tab name: the data directory, then the sweep it was laid out from.
-sweep_name = os.path.splitext(os.path.basename(args.sweep))[0]
-folder_name = os.path.basename(os.path.normpath(args.folder))
-page_title = f"{folder_name} ({sweep_name}) - curves"
-# File name: the sweep the page was laid out from, and what it draws.
-out_path = os.path.join(out_dir, f"{sweep_name}_curves.html")
-
-total_cells = 0
-panels = []
-# (environment, rows, filter fields, blocks), drawn once every environment has
-# been read: the curves' colours are decided over all of them (curve_domain).
-env_tabs = []
-param_rows = []
-# One row per (configuration, environment) bar, kept to be averaged over the
-# environments once they have all been drawn.
-avg_auc_rows = []
-# {sweep entry index: its label}, so the averaged panel names a block by the
-# entry it came from rather than by where it landed in one environment's list.
-avg_block_labels = {}
-# One row per (run, statistic) with its two scores and the configuration it
-# belongs to, for the rliable tab.
-rliable_runs = []
-
-for env in envs_present:
-    # An overridden run is labeled `<stem> (key=value)`, and the sweep names an
-    # environment by its config file, so the stem is what a declared
-    # configuration is matched against.
-    env_stem = split_config_label(str(env))[0]
-    # The tab is named as the data writes it, overrides and all: the page has no
-    # plot config to read display names from, and a tab has to be findable by the
-    # name the runs were recorded under.
-    env_name = str(env)
-    df_env = df[df[ENV] == env]
-    vprint(f"\n{'=' * 60}\nEnvironment: {env_name}\n{'=' * 60}")
-
-    blocks, curve_axes = layout.blocks(df_env)
-    if not blocks:
-        vprint(f"Nothing to plot for {env_name}, skipping.")
-        continue
-    curve_params = [c for c, _ in curve_axes]
-    curve_combos = list(itertools.product(*[v for _, v in curve_axes]))
-    for i, block in enumerate(blocks):
-        vprint(
-            f"Block {block.label or i + 1}: "
-            f"{len(block.row_combos)}x{len(block.col_combos)} cell(s), "
-            f"columns {[c[1] for c in block.col_params]}, "
-            f"rows {[c[1] for c in block.row_params]}"
-        )
-    vprint(f"Curves: {[c[1] for c in curve_params]} -> {len(curve_combos)} per cell")
-
-    if args.verbose:
-        recap(env_stem, df_env)
-
-    # `time` is not among them: it has a mode of its own, and offering it here
-    # would draw a run's duration a second time, in seconds, as a curve, as an
-    # AUC bar and as a violin on the parameters tab. Neither is `steps`, the x
-    # axis of every curve.
-    not_stats = (TIME, STEPS_STAT)
-    stats_found = sorted(
-        {c[1] for c in df_env.columns if c[0] == "statistic" and c not in not_stats}
     )
-    if args.stats:
-        # `time` and `steps` are ignored rather than reported absent -- they are
-        # not statistics to select here -- but only where the data records them:
-        # a name that is nowhere in the parquet file should still be reported,
-        # whichever name it is.
-        recorded = {c[1] for c in not_stats if c in df_env.columns}
-        absent = [s for s in args.stats if s not in stats_found and s not in recorded]
-        if absent:
-            print(f"WARNING: --stats not found in the data for {env_name}: {absent}")
-        stats = [s for s in args.stats if s in stats_found]
-    else:
-        stats = stats_found
-    if not stats:
-        # Loud when --stats asked for something: the environment leaves no tab,
-        # and the reason is in what was asked for rather than in the data. The
-        # timing bars go with it -- they are a mode of a tab that is not drawn.
-        message = (
-            f"No statistic to plot for {env_name}, skipping it and its "
-            f"timing bars."
+
+    swept = swept_keys(global_sweep, sweep)
+
+    env_configs = load_config_group(args.environments) if args.environments else {}
+    df[ENV] = (
+        assign_configs(df, env_configs, swept) if env_configs
+        else df[ENV_ID].map(value_str)
+    )
+
+    algo_configs = load_config_group(args.algorithms) if args.algorithms else {}
+    if algo_configs:
+        df[ALGO] = assign_configs(
+            df, algo_configs, swept, overridden_by=(df[ENV], env_configs)
+        )
+
+    # Every statistic of a run is drawn against the steps it recorded, so they are
+    # decoded here, once per run, and series_of receives them already decoded.
+    if STEPS_STAT in df.columns:
+        df[STEPS_STAT] = df[STEPS_STAT].map(decode_stat, na_action="ignore")
+
+    for pairs, flag, keep in (
+        (args.include, "--include", True),
+        (args.exclude, "--exclude", False),
+    ):
+        try:
+            df, filter_messages = apply_filters(df, pairs, flag, keep)
+        except ValueError as e:
+            parser.error(str(e))
+        for message in filter_messages:
+            vprint(message)
+
+    # Only the environments the sweep declares. The parquet file holds whatever ran
+    # in the folder, and a sweep that names two of them is a figure about those two.
+    #
+    # An entry that declares no environment of its own and finds none in
+    # global_sweep constrains none of them, so there is nothing to filter by and the
+    # data decides as before -- the same reading `declared_rows` gives an entry with
+    # no `environment` key. `declared_envs` stays None there, so what follows can
+    # tell "declared nothing" from "declared these".
+    #
+    # Matched on the stem, as the sweep names an environment by its config file
+    # while an overridden run is labeled `<stem> (key=value)`.
+    declared_envs = None
+    # Nothing left to filter, and nothing the sweep did: --include/--exclude emptied
+    # the frame, and the exit below would put the sweep's name to their doing.
+    if not df.empty:
+        declared_envs = declared_environments(sweep, global_sweep)
+        if declared_envs is None:
+            vprint(
+                "\nAt least one sweep entry declares no environment, so every "
+                "environment in the data is plotted."
+            )
+        df = keep_declared_environments(df, declared_envs, "plotted")
+
+    # Only the runs the sweep composes.
+    df = keep_composed_runs(df, sweep, global_sweep, "plotted", vprint)
+
+    # The y limits a labels file can carry are left out on purpose: an explicit domain
+    # overrides a scale-bound zoom, and the y axis would stop moving.
+
+    envs_present = sorted(df[ENV].unique(), key=str)
+    vprint(f"\n{len(envs_present)} environment(s) found: {envs_present}")
+
+    # The grid. `curves=True`: the keys `global_sweep` declares become the curve
+    # axes, a line per combination drawn over each other in one cell, which is the
+    # dimension interactive_heatmaps.py spends on a dropdown instead.
+    layout = SweepLayout(df, sweep, global_sweep, LABELS, curves=True, vprint=vprint)
+
+    # The same root every plotting script writes under, so one data directory holds
+    # all of their output side by side.
+    out_dir = os.path.join(args.folder, "plots")
+    os.makedirs(out_dir, exist_ok=True)
+    # Browser tab name: the data directory, then the sweep it was laid out from.
+    sweep_name = os.path.splitext(os.path.basename(args.sweep))[0]
+    folder_name = os.path.basename(os.path.normpath(args.folder))
+    page_title = f"{folder_name} ({sweep_name}) - curves"
+    # File name: the sweep the page was laid out from, and what it draws.
+    out_path = os.path.join(out_dir, f"{sweep_name}_curves.html")
+
+    total_cells = 0
+    panels = []
+    # (environment, rows, filter fields, blocks), drawn once every environment has
+    # been read: the curves' colours are decided over all of them (curve_domain).
+    env_tabs = []
+    param_rows = []
+    # One row per (configuration, environment) bar, kept to be averaged over the
+    # environments once they have all been drawn.
+    avg_auc_rows = []
+    # {sweep entry index: its label}, so the averaged panel names a block by the
+    # entry it came from rather than by where it landed in one environment's list.
+    avg_block_labels = {}
+    # One row per (run, statistic) with its two scores and the configuration it
+    # belongs to, for the rliable tab.
+    rliable_runs = []
+
+    for env in envs_present:
+        # An overridden run is labeled `<stem> (key=value)`, and the sweep names an
+        # environment by its config file, so the stem is what a declared
+        # configuration is matched against.
+        env_stem = split_config_label(str(env))[0]
+        # The tab is named as the data writes it, overrides and all: the page has no
+        # plot config to read display names from, and a tab has to be findable by the
+        # name the runs were recorded under.
+        env_name = str(env)
+        df_env = df[df[ENV] == env]
+        vprint(f"\n{'=' * 60}\nEnvironment: {env_name}\n{'=' * 60}")
+
+        blocks, curve_axes = layout.blocks(df_env)
+        if not blocks:
+            vprint(f"Nothing to plot for {env_name}, skipping.")
+            continue
+        curve_params = [c for c, _ in curve_axes]
+        curve_combos = list(itertools.product(*[v for _, v in curve_axes]))
+        for block in blocks:
+            vprint(
+                f"{block.label}: "
+                f"{len(block.row_combos)}x{len(block.col_combos)} cell(s), "
+                f"columns {[c[1] for c in block.col_params]}, "
+                f"rows {[c[1] for c in block.row_params]}"
+            )
+        vprint(f"Curves: {[c[1] for c in curve_params]} -> {len(curve_combos)} per cell")
+
+        if args.verbose:
+            recap(env_stem, df_env)
+
+        # `time` is not among them: it has a mode of its own, and offering it here
+        # would draw a run's duration a second time, in seconds, as a curve, as an
+        # AUC bar and as a violin on the parameters tab. Neither is `steps`, the x
+        # axis of every curve.
+        not_stats = (TIME, STEPS_STAT)
+        stats_found = sorted(
+            {c[1] for c in df_env.columns if c[0] == "statistic" and c not in not_stats}
         )
         if args.stats:
-            print(f"WARNING: {message}")
+            # `time` and `steps` are ignored rather than reported absent -- they are
+            # not statistics to select here -- but only where the data records them:
+            # a name that is nowhere in the parquet file should still be reported,
+            # whichever name it is.
+            recorded = {c[1] for c in not_stats if c in df_env.columns}
+            absent = [s for s in args.stats if s not in stats_found and s not in recorded]
+            if absent:
+                print(f"WARNING: --stats not found in the data for {env_name}: {absent}")
+            stats = [s for s in args.stats if s in stats_found]
         else:
-            vprint(message)
-        continue
-    vprint(f"Statistics: {stats}")
+            stats = stats_found
+        if not stats:
+            # Loud when --stats asked for something: the environment leaves no tab,
+            # and the reason is in what was asked for rather than in the data. The
+            # timing bars go with it -- they are a mode of a tab that is not drawn.
+            message = (
+                f"No statistic to plot for {env_name}, skipping it and its "
+                f"timing bars."
+            )
+            if args.stats:
+                print(f"WARNING: {message}")
+            else:
+                vprint(message)
+            continue
+        vprint(f"Statistics: {stats}")
 
-    # Only curve hyperparameters get a dropdown: row/column ones already have
-    # their own cell, so filtering one would just blank cells out.
-    fields = {"statistic": "statistic"}
-    for c in curve_params:
-        fields.setdefault(vega_field_name(LABELS, c[1]), LABELS[c[1]])
+        # Only curve hyperparameters get a dropdown: row/column ones already have
+        # their own cell, so filtering one would just blank cells out.
+        fields = {"statistic": "statistic"}
+        for c in curve_params:
+            fields.setdefault(vega_field_name(LABELS, c[1]), LABELS[c[1]])
 
-    long_rows = []
-    # The curve is the outer loop and the statistic the inner one, the other way
-    # round from the grid: a run's time belongs to the curve rather than to
-    # anything it recorded, so it is written once per curve and the statistics
-    # are walked underneath it.
-    for block in blocks:
-        for _, row_vals, _, col_vals, cell in iter_cells(block):
-            for curve_i, curve_vals, curve in iter_curves(cell):
-                base = {
-                    # The sweep entry, not the block's place in the list: see
-                    # where the blocks are built.
-                    "_block": block.index,
-                    "_row": label_of(LABELS, block.row_params, row_vals) or " ",
-                    "_col": label_of(LABELS, block.col_params, col_vals) or " ",
-                    "_curve": label_of(LABELS, curve_params, curve_vals) or " ",
-                    # Where the bar sits: the curve's own index, so a cell
-                    # missing a curve leaves a gap instead of shifting the
-                    # rest along, as the AUC bars are drawn.
-                    "_curve_i": curve_i,
-                }
-                # Only the axes: the last panel groups runs by a hyperparameter
-                # that varies under them, so a block holding one value of it --
-                # or none at all -- is not part of that comparison and is left
-                # out of the field entirely.
-                varied = {}
-                for params, values in axes_of(block, row_vals, col_vals, curve_vals):
-                    base.update({
-                        vega_field_name(LABELS, p[1]): value_str(v)
-                        for p, v in zip(params, values)
-                    })
-                    varied.update({
-                        p[1]: value_str(v) for p, v in zip(params, values)
-                    })
-                timing = time_of(curve)
-                if timing is not None:
-                    long_rows.append({**base, **timing})
-                for stat in stats:
-                    decoded, seeds = rows_of(curve, stat)
-                    if not decoded:
-                        continue
-                    stat_base = {
-                        **base,
-                        "statistic": stat,
-                        # The seeds that reached the figure, not the rows the
-                        # frame holds: series_of drops a duplicate seed and one
-                        # whose curve has no finite point, and counting those
-                        # would report more seeds than the band was drawn from.
-                        "n_seeds": len(seeds),
+        # The rows as DataFrames, one per curve and row kind (see rows_of), and the
+        # fields of the curve each one belongs to, which are set on its rows once
+        # every curve has been read.
+        parts, part_bases = [], []
+        # The curve is the outer loop and the statistic the inner one, the other way
+        # round from the grid: a run's time belongs to the curve rather than to
+        # anything it recorded, so it is written once per curve and the statistics
+        # are walked underneath it.
+        progress = tqdm(
+            total=sum(len(b.row_combos) * len(b.col_combos) for b in blocks),
+            desc=env_name,
+            unit="cell",
+        )
+        for block in blocks:
+            for _, row_vals, _, col_vals, cell in iter_cells(block):
+                for curve_i, curve_vals, curve in iter_curves(cell):
+                    base = {
+                        # The sweep entry, not the block's place in the list: see
+                        # where the blocks are built.
+                        "_block": block.index,
+                        "_row": label_of(LABELS, block.row_params, row_vals) or " ",
+                        "_col": label_of(LABELS, block.col_params, col_vals) or " ",
+                        "_curve": label_of(LABELS, curve_params, curve_vals) or " ",
+                        # Where the bar sits: the curve's own index, so a cell
+                        # missing a curve leaves a gap instead of shifting the
+                        # rest along, as the AUC bars are drawn.
+                        "_curve_i": curve_i,
                     }
-                    long_rows += [{**stat_base, **r} for r in decoded]
-                    param_rows += [
-                        {
-                            "_env": env_name,
+                    # Only the axes: the last panel groups runs by a hyperparameter
+                    # that varies under them, so a block holding one value of it --
+                    # or none at all -- is not part of that comparison and is left
+                    # out of the field entirely.
+                    varied = {}
+                    for params, values in axes_of(block, row_vals, col_vals, curve_vals):
+                        base.update({
+                            vega_field_name(LABELS, p[1]): value_str(v)
+                            for p, v in zip(params, values)
+                        })
+                        varied.update({
+                            p[1]: value_str(v) for p, v in zip(params, values)
+                        })
+                    timing = time_of(curve)
+                    if timing is not None:
+                        parts.append(pd.DataFrame([timing]))
+                        part_bases.append(base)
+                    for stat in stats:
+                        decoded, seeds = rows_of(curve, stat)
+                        if not decoded:
+                            continue
+                        stat_base = {
+                            **base,
                             "statistic": stat,
-                            "_unit": (
-                                f"{env_name}|{block.index}|{base['_row']}"
-                                f"|{base['_col']}|{base['_curve']}"
-                            ),
-                            "_run": r["_run"],
-                            "score_auc": r["score_auc"],
-                            "score_max": r["score_max"],
-                            "score_final": r["score_final"],
-                            **varied,
+                            # The seeds that reached the figure, not the rows the
+                            # frame holds: series_of drops a duplicate seed and one
+                            # whose curve has no finite point, and counting those
+                            # would report more seeds than the band was drawn from.
+                            "n_seeds": len(seeds),
                         }
-                        for r in decoded if r["_kind"] == "violin"
-                    ]
-                    rliable_runs += [
-                        {
-                            "_env": env_name,
-                            "statistic": stat,
-                            "_block": block.index,
-                            "_block_label": block.label,
-                            "_row": base["_row"],
-                            "_col": base["_col"],
-                            "_curve": base["_curve"],
-                            "score_final": r["score_final"],
-                            "score_auc": r["score_auc"],
-                        }
-                        for r in decoded if r["_kind"] == "violin"
-                    ]
+                        parts += decoded.values()
+                        part_bases += [stat_base] * len(decoded)
+                        violins = decoded.get("violin")
+                        scores = [] if violins is None else violins[
+                            ["_run", "score_auc", "score_max", "score_final"]
+                        ].to_dict(orient="records")
+                        param_rows += [
+                            {
+                                "_env": env_name,
+                                "statistic": stat,
+                                "_unit": (
+                                    f"{env_name}|{block.index}|{base['_row']}"
+                                    f"|{base['_col']}|{base['_curve']}"
+                                ),
+                                **s,
+                                **varied,
+                            }
+                            for s in scores
+                        ]
+                        rliable_runs += [
+                            {
+                                "_env": env_name,
+                                "statistic": stat,
+                                "_block": block.index,
+                                "_block_label": block.label,
+                                "_row": base["_row"],
+                                "_col": base["_col"],
+                                "_curve": base["_curve"],
+                                "score_final": s["score_final"],
+                                "score_auc": s["score_auc"],
+                            }
+                            for s in scores
+                        ]
+                progress.update()
+        progress.close()
 
-    # A time that did not read as a finite number leaves a bar silently absent,
-    # so the count is reported and reset for the next environment.
-    if unreadable_times:
-        print(
-            f"WARNING: {unreadable_times} recorded time(s) in {env_name} did not "
-            f"read as a finite number, so they are not in the timing bars."
+        # A time that did not read as a finite number leaves a bar silently absent,
+        # so the count is reported and reset for the next environment.
+        if unreadable_times:
+            print(
+                f"WARNING: {unreadable_times} recorded time(s) in {env_name} did not "
+                f"read as a finite number, so they are not in the timing bars."
+            )
+            unreadable_times = 0
+
+        # Nothing on the page says a curve's seeds were scored over different spans,
+        # so the count is reported and reset the same way.
+        if ragged_curves:
+            print(
+                f"WARNING: {len(ragged_curves)} curve(s) in {env_name} have seeds "
+                f"whose curves end at different points, so each was scored over its "
+                f"own span rather than over the same one."
+            )
+            ragged_curves.clear()
+
+        # A timing row alone is not a panel: it has no x of its own, and the grid is
+        # laid out on the span the curves cover.
+        if not any(part["_kind"].iat[0] != "time" for part in parts):
+            vprint(f"No decodable curve for {env_name}, skipping.")
+            continue
+        total_cells += sum(len(b.col_combos) * len(b.row_combos) for b in blocks)
+
+        # Each part's curve fields, repeated to its length and set beside its rows. A
+        # field the rows carry themselves takes precedence over a curve field of the
+        # same name.
+        part_rows = pd.concat(parts, ignore_index=True)
+        bases = pd.DataFrame(part_bases).take(
+            np.repeat(np.arange(len(parts)), [len(part) for part in parts])
         )
-        unreadable_times = 0
+        bases = bases.drop(
+            columns=[c for c in bases.columns if c in part_rows.columns]
+        ).reset_index(drop=True)
+        long_df = pd.concat([bases, part_rows], axis=1)
 
-    # Nothing on the page says a curve's seeds were scored over different spans,
-    # so the count is reported and reset the same way.
-    if ragged_curves:
-        print(
-            f"WARNING: {len(ragged_curves)} curve(s) in {env_name} have seeds "
-            f"whose curves end at different points, so each was scored over its "
-            f"own span rather than over the same one."
+        # The area bars stand on 0, so a bar's length is its value, or below the
+        # lowest interval when one reaches below 0: a negative area is a real
+        # result, and a bar hanging down from zero beside one standing up from it
+        # compares badly. One floor per statistic, shared by every cell of every block.
+        areas = long_df["_kind"] == "auc"
+        if areas.any():
+            lowest = long_df[areas].groupby("statistic")["auc_lo"].transform("min")
+            long_df.loc[areas, "auc_base"] = np.minimum(0.0, lowest - 0.1 * lowest.abs())
+        # No run takes negative time, so the timing bars stand on 0.
+        timed = long_df["_kind"] == "time"
+        if timed.any():
+            long_df.loc[timed, "time_base"] = 0.0
+        avg_auc_fields = (
+            "statistic", "_block", "_row", "_col",
+            "_curve", "_curve_i", "auc", "auc_lo", "auc_hi",
         )
-        ragged_curves.clear()
+        if areas.any():
+            avg_auc_rows += [
+                {"_env": env_name, **r}
+                for r in long_df.loc[areas, list(avg_auc_fields)].to_dict(orient="records")
+            ]
+        # The averaged panel stacks the environments on each other by sweep entry, so
+        # it needs a name for every entry ANY environment drew -- not only the ones
+        # the first environment happened to have runs for.
+        for block in blocks:
+            avg_block_labels.setdefault(block.index, block.label)
 
-    # A timing row alone is not a panel: it has no x of its own, and the grid is
-    # laid out on the span the curves cover.
-    if not any(r["_kind"] != "time" for r in long_rows):
-        vprint(f"No decodable curve for {env_name}, skipping.")
-        continue
-    total_cells += sum(len(b.col_combos) * len(b.row_combos) for b in blocks)
-
-    # The pooled column, averaged here rather than in the page. Copying every
-    # aggregate row into that column so the browser could average them cost about
-    # a quarter of the file size; this is one series per (block, row, statistic),
-    # and it carries only what the pooled layers draw. The price is that it cannot
-    # follow the curve dropdowns: the average is taken before they exist, so it is
-    # over every curve of the row whichever of them is on screen.
-    long_rows += pooled_rows(long_rows)
-
-    long_df = pd.DataFrame(long_rows)
-
-    # The area bars stand on 0, so a bar's length is its value, or below the
-    # lowest interval when one reaches below 0: a negative area is a real
-    # result, and a bar hanging down from zero beside one standing up from it
-    # compares badly. One floor per statistic, shared by every cell of every block.
-    areas = long_df["_kind"].isin(("auc", "auc_all"))
-    if areas.any():
-        lowest = long_df[areas].groupby("statistic")["auc_lo"].transform("min")
-        long_df.loc[areas, "auc_base"] = np.minimum(0.0, lowest - 0.1 * lowest.abs())
-    # No run takes negative time, so the timing bars stand on 0.
-    timed = long_df["_kind"].isin(("time", "time_all"))
-    if timed.any():
-        long_df.loc[timed, "time_base"] = 0.0
-    avg_auc_fields = (
-        "statistic", "_block", "_row", "_col",
-        "_curve", "_curve_i", "auc", "auc_lo", "auc_hi",
-    )
-    avg_auc_rows += [
-        {"_env": env_name, **{k: r[k] for k in avg_auc_fields}}
-        for r in long_rows if r.get("_kind") == "auc"
-    ]
-    # The averaged panel stacks the environments on each other by sweep entry, so
-    # it needs a name for every entry ANY environment drew -- not only the ones
-    # the first environment happened to have runs for.
-    for block in blocks:
-        avg_block_labels.setdefault(block.index, block.label)
-
-    # One panel per environment, written as one file after the loop: the
-    # environments are what you flip between, so they belong in one page.
-    env_tabs.append((
-        env_name,
-        long_df,
-        list(fields.items()),
-        [(b.index, b.label) for b in blocks],
-    ))
-    vprint(
-        f"  Panel: {env_name}  ({len(long_df)} rows, {len(fields)} filters, "
-        f"{len(blocks)} block(s))"
-    )
-
-# Environments the sweep declares that left no run at all. The loop above walks
-# what the data holds, so it never reaches them.
-if declared_envs is not None:
-    absent_envs = sorted(
-        declared_envs - {split_config_label(str(e))[0] for e in envs_present}
-    )
-    if absent_envs:
-        print(
-            f"WARNING: {len(absent_envs)} environment(s) the sweep declares have "
-            f"no run in the data: {absent_envs}"
-        )
-
-# An empty Time Bars mode looks the same whether the runs were never timed or
-# the column did not decode, so the case that reached no environment is named.
-timed_anywhere = any(
-    (frame["_kind"] == "time").any() for _, frame, _, _ in env_tabs
-)
-if env_tabs and not timed_anywhere:
-    print(
-        "WARNING: no run recorded a readable time, so the Time Bars mode draws "
-        "nothing."
-    )
-
-# Every curve any environment drew, in `_curve_i` order and each once. It is the
-# colour scale's domain on every tab: Vega hands out a scheme's colours by
-# position in the domain, so a domain per tab would shift a curve's colour
-# wherever an environment is missing a curve that comes before it.
-curve_domain = list(dict.fromkeys(
-    c for _, c in sorted({
-        (int(i), c)
-        for _, frame, _, _ in env_tabs
-        for i, c in zip(frame["_curve_i"], frame["_curve"])
-        if pd.notna(i) and pd.notna(c)
-    })
-))
-
-for env_name, long_df, filter_fields, laid_out in env_tabs:
-    panels.append({
-        "title": env_name,
-        "spec": build_spec(long_df, filter_fields, laid_out, curve_domain),
-        # The same panel with a symlog y axis, which the page swaps in when the
-        # box is ticked: a scale's type cannot be driven by a signal, so the
-        # alternative is written out rather than computed in the browser.
-        #
-        # Written WITHOUT its data: the two specs differ in one scale and agree on
-        # every row, and the rows are the whole weight of the page. The page hands
-        # this one the other's data before embedding it.
-        "spec_log": {
-            k: v for k, v in build_spec(
-                long_df, filter_fields, laid_out, curve_domain, log_axis=True
-            ).items()
-            if k != "data"
-        },
-        # "Same y-lim", on either axis: a scale's resolve is fixed at compile time
-        # just as its type is. Without data for the same reason.
-        **{
-            f"spec{'_log' if log else ''}_same_y": {
-                k: v for k, v in build_spec(
-                    long_df,
-                    filter_fields,
-                    laid_out,
-                    curve_domain,
-                    log_axis=log,
-                    same_y=True,
-                ).items()
-                if k != "data"
-            }
-            for log in (False, True)
-        },
-    })
-
-if not panels:
-    raise SystemExit("No environment produced a curve, so no page was written.")
-
-# After the environments and before the parameters: the same bars with the
-# environment dimension averaged away, which is the number a table would report.
-avg_auc_spec = build_avg_auc_spec(
-    avg_auc_rows, sorted(avg_block_labels.items()), curve_domain
-)
-if avg_auc_spec is None:
-    vprint("\nNo area to average, so the avg. AUC tab was not written.")
-else:
-    panels.append({"title": "avg. AUC", "spec": avg_auc_spec})
-    vprint(
-        f"\navg. AUC: {len(avg_auc_rows)} bar(s) over "
-        f"{len({r['_env'] for r in avg_auc_rows})} environment(s)"
-    )
-
-# The runs of every environment aggregated with bootstrap intervals, beside the
-# averaged bars.
-if args.with_rliable:
-    rliable_spec = build_rliable_spec(rliable_runs, curve_domain)
-    if rliable_spec is None:
+        # One panel per environment, written as one file after the loop: the
+        # environments are what you flip between, so they belong in one page.
+        env_tabs.append((
+            env_name,
+            long_df,
+            list(fields.items()),
+            [(b.index, b.label) for b in blocks],
+        ))
         vprint(
-            "\nNo configuration has runs in an environment it can be normalized "
-            "in, so the rliable tab was not written."
+            f"  Panel: {env_name}  ({len(long_df)} rows, {len(fields)} filters, "
+            f"{len(blocks)} block(s))"
+        )
+
+    # Environments the sweep declares that left no run at all. The loop above walks
+    # what the data holds, so it never reaches them.
+    if declared_envs is not None:
+        absent_envs = sorted(
+            declared_envs - {split_config_label(str(e))[0] for e in envs_present}
+        )
+        if absent_envs:
+            print(
+                f"WARNING: {len(absent_envs)} environment(s) the sweep declares have "
+                f"no run in the data: {absent_envs}"
+            )
+
+    # An empty Time Bars mode looks the same whether the runs were never timed or
+    # the column did not decode, so the case that reached no environment is named.
+    timed_anywhere = any(
+        (frame["_kind"] == "time").any() for _, frame, _, _ in env_tabs
+    )
+    if env_tabs and not timed_anywhere:
+        print(
+            "WARNING: no run recorded a readable time, so the Time Bars mode draws "
+            "nothing."
+        )
+
+    # Every curve any environment drew, in `_curve_i` order and each once. It is the
+    # colour scale's domain on every tab: Vega hands out a scheme's colours by
+    # position in the domain, so a domain per tab would shift a curve's colour
+    # wherever an environment is missing a curve that comes before it.
+    curve_domain = list(dict.fromkeys(
+        c for _, c in sorted({
+            (int(i), c)
+            for _, frame, _, _ in env_tabs
+            for i, c in zip(frame["_curve_i"], frame["_curve"])
+            if pd.notna(i) and pd.notna(c)
+        })
+    ))
+
+    for env_name, long_df, filter_fields, laid_out in env_tabs:
+        # Read from the rows once and shared by the four specs of the panel.
+        panel = panel_data(long_df, filter_fields, laid_out)
+        panels.append({
+            "title": env_name,
+            "spec": build_spec(panel, filter_fields, laid_out, curve_domain),
+            # The same panel with a symlog y axis, which the page swaps in when the
+            # box is ticked: a scale's type cannot be driven by a signal, so the
+            # alternative is written out rather than computed in the browser.
+            #
+            # Written WITHOUT its data: the two specs differ in one scale and agree on
+            # every row, and the rows are the whole weight of the page. The page hands
+            # this one the other's datasets before embedding it.
+            "spec_log": {
+                k: v for k, v in build_spec(
+                    panel, filter_fields, laid_out, curve_domain, log_axis=True
+                ).items()
+                if k != "datasets"
+            },
+            # "Same y-lim", on either axis: a scale's resolve is fixed at compile time
+            # just as its type is. Without data for the same reason.
+            **{
+                f"spec{'_log' if log else ''}_same_y": {
+                    k: v for k, v in build_spec(
+                        panel,
+                        filter_fields,
+                        laid_out,
+                        curve_domain,
+                        log_axis=log,
+                        same_y=True,
+                    ).items()
+                    if k != "datasets"
+                }
+                for log in (False, True)
+            },
+        })
+
+    if not panels:
+        raise SystemExit("No environment produced a curve, so no page was written.")
+
+    # After the environments and before the parameters: the same bars with the
+    # environment dimension averaged away, which is the number a table would report.
+    avg_auc_spec = build_avg_auc_spec(
+        avg_auc_rows, sorted(avg_block_labels.items()), curve_domain
+    )
+    if avg_auc_spec is None:
+        vprint("\nNo area to average, so the avg. AUC tab was not written.")
+    else:
+        panels.append({"title": "avg. AUC", "spec": avg_auc_spec})
+        vprint(
+            f"\navg. AUC: {len(avg_auc_rows)} bar(s) over "
+            f"{len({r['_env'] for r in avg_auc_rows})} environment(s)"
+        )
+
+    # The runs of every environment aggregated with bootstrap intervals, beside the
+    # averaged bars.
+    if args.with_rliable:
+        rliable_spec = build_rliable_spec(rliable_runs, curve_domain)
+        if rliable_spec is None:
+            vprint(
+                "\nNo configuration has runs in an environment it can be normalized "
+                "in, so the rliable tab was not written."
+            )
+        else:
+            panels.append({"title": "rliable", "spec": rliable_spec})
+
+    # Last tab, after the environments: the same runs regrouped by one hyperparameter
+    # at a time rather than by the sweep's layout.
+    param_spec = build_param_spec(param_rows) if param_rows else None
+    if param_spec is None:
+        print(
+            "No hyperparameter varies under any sweep entry, so the "
+            "parameters tab was not written."
         )
     else:
-        panels.append({"title": "rliable", "spec": rliable_spec})
+        panels.append({"title": "parameters", "spec": param_spec})
+        vprint(f"\nparameters: {len(param_rows)} run score(s)")
 
-# Last tab, after the environments: the same runs regrouped by one hyperparameter
-# at a time rather than by the sweep's layout.
-param_spec = build_param_spec(param_rows) if param_rows else None
-if param_spec is None:
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(html_page(page_title, panels, RENDER_JS))
+
     print(
-        "No hyperparameter varies under any sweep entry, so the "
-        "parameters tab was not written."
+        f"\n{len(envs_present)} environment(s), {total_cells} grid cell(s) total, "
+        f"{len(panels)} tab(s) -> {out_path}"
     )
-else:
-    panels.append({"title": "parameters", "spec": param_spec})
-    vprint(f"\nparameters: {len(param_rows)} run score(s)")
-
-with open(out_path, "w", encoding="utf-8") as f:
-    f.write(html_page(page_title, panels, RENDER_JS))
-
-print(
-    f"\n{len(envs_present)} environment(s), {total_cells} grid cell(s) total, "
-    f"{len(panels)} tab(s) -> {out_path}"
-)

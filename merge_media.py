@@ -12,7 +12,8 @@ merged animation next to it:
 
 Every frame is captioned "Steps X" on a band across the top, where X is the
 checkpoint the frame came from, i.e. the source file name. A video clip
-contributes many frames, all captioned with that clip's checkpoint.
+contributes many frames, all captioned with that clip's checkpoint. Consecutive
+clips are separated by a black screen lasting GAP_SECONDS.
 
 Without --gif or --mp4, the output follows the source: mp4 clips merge into an
 mp4, gif clips into a gif, and a folder holding both produces one output per
@@ -68,6 +69,7 @@ import imageio.v2 as imageio  # MP4 encoding/decoding via imageio-ffmpeg
 HEATMAP_SUFFIXES = {".png"}
 VIDEO_SUFFIXES = {".mp4", ".gif"}
 DEFAULT_FPS = 5.0  # only used when the source carries no frame rate
+GAP_SECONDS = 0.25  # black screen between consecutive video clips
 FONT_CANDIDATES = ("DejaVuSans.ttf", "arial.ttf", "Arial.ttf", "LiberationSans-Regular.ttf")
 
 
@@ -403,7 +405,9 @@ def merge_heatmaps(folder, items, pbar):
 
 
 def merge_videos(folder, groups, pbar):
-    """Concatenate the given clips into one animation per output format."""
+    """Concatenate the given clips into one animation per output format, with a
+    black screen of GAP_SECONDS between consecutive clips."""
+
     written = 0
     for suffix, items in sorted(groups.items()):
         out = folder.with_suffix(suffix)
@@ -411,8 +415,14 @@ def merge_videos(folder, groups, pbar):
         fps = args.fps or source_fps(items[0][1]) or DEFAULT_FPS
         n_frames = 0
         writer, keep = open_writer(out, fps)
+        # Written frames play at fps / keep, so the gap is sized in those.
+        black = np.zeros((canvas[1], canvas[0], 3), dtype=np.uint8)
+        n_black = max(1, round(GAP_SECONDS * fps / keep))
         with writer:
-            for step, path in items:
+            for j, (step, path) in enumerate(items):
+                if j:
+                    for _ in range(n_black):
+                        writer.append_data(black)
                 with imageio.get_reader(path) as reader:
                     # Counted across the whole clip, not restarted per file: the
                     # skip is what makes a GIF run at a rate it cannot play, and

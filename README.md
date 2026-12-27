@@ -61,8 +61,8 @@ pip install git+https://github.com/sparisi/gym_gridworlds.git
 
 ## Quick Demo
 ```
-python main.py environment=gymnasium/pendulum_discrete algorithm=dqn_eps_greedy results.data_dir=data_demo results.save_videos=True results.save_heatmaps=True results.save_memory=True experiment.training_steps=25000 experiment.testing_points=25
-python merge_media.py -f data_demo/07d0949c -n 3 --resize_videos=0.5 --gif --frameskip_videos=1
+python main.py environment=gymnasium/pendulum_discrete algorithm=dqn_eps_greedy results.data_dir=data_demo results.save_videos=True results.save_heatmaps=True results.save_memory=True experiment.training_steps=30000 experiment.testing_points=25
+python merge_media.py -f data_demo/f07c10e5 -n 10 --resize_videos=0.5 --gif --frameskip_videos=1
 ```
 
 This will train Double DQN on the [Pendulum](https://gymnasium.farama.org/environments/classic_control/pendulum/)
@@ -70,36 +70,32 @@ environment, save heatmaps of the Q-function and (discretized) state visits,
 videos of the greedy policies at testing checkpoints, and the whole replay memory.  
 Here is what you will see printed on screen during training.
 
-> `07d0949c` is the ID the above configuration hashes to (see [`src/utils/id.py`](src/utils/id.py)).
+> `f07c10e5` is the ID the above configuration hashes to (see [`src/utils/id.py`](src/utils/id.py)).
 
 
 ```shell
-💾 Data will be saved at data_demo/07d0949c/0
-🚀 Running configuration 07d0949c (seed 0)
+💾 Data will be saved at data_demo\f07c10e5\0
+🚀 Running configuration f07c10e5 (seed 0)
 💻 (Critic) Running PyTorch on CPU
-steps | train (γ) |      train |  test (γ) |       test |   sa_% |   sa_h |    s_% |    s_h | eps
-10000 | -512.8785 | -1190.6856 | -611.7217 | -1487.3069 | 0.4752 | 0.9079 | 0.7975 |  0.949 |   1
-steps | train (γ) |      train |  test (γ) |       test |   sa_% |   sa_h |    s_% |    s_h |  eps |   loss | grad_norm |   q_mean | trace_cut_frac
-11000 | -559.9887 | -1292.2218 | -548.1097 | -1298.6761 | 0.4973 | 0.9114 | 0.7975 | 0.9475 | 0.81 | 1.3707 |    5.7773 | -7.365   |         0.8764
-12000 | -526.8196 | -1240.1048 | -564.3862 | -1358.2616 | 0.5232 | 0.9164 | 0.805  | 0.9502 | 0.62 | 0.7652 |    9.2342 | -13.3648 |         0.8735
-...
-24000 | -124.7618 | -154.2227  | -154.5895 | -226.8031  | 0.5825 | 0.8574 | 0.8087 | 0.8733 | 0.05 | 1.4364 |   21.3799 | -65.9974 |         0.8001
-25000 | -158.4445 | -188.5299  | -179.2285 | -305.5109  | 0.5841 | 0.8447 | 0.8087 | 0.8586 | 0.05 | 1.3888 |   23.9894 | -67.4086 |         0.7976
-
-⠙ training ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸ 100% • step 24999/25000 0:08:29 0:00:01
-  testing  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 100% • step 200/200     0:00:31 0:00:00
+steps | train (γ) |      train |  test (γ) |       test |   sa_% |   sa_h |    s_% |    s_h |   eps | entropy
+10000 | -532.2273 | -1238.1306 | -548.9095 | -1275.8013 | 0.4662 | 0.9026 | 0.8137 | 0.9443 |     1 |       1
+steps | train (γ) |      train |  test (γ) |       test |   sa_% |   sa_h |    s_% |    s_h |   eps | entropy | value_loss | value_grad_norm | value_mean | trace_cut_frac
+12000 | -516.5663 | -1188.6494 | -548.9095 | -1275.8013 | 0.5156 | 0.9126 | 0.8181 | 0.9474 |     1 |       1 |     1.1577 |          7.5924 |   -10.4699 |         0.8766
+15000 | -600.7841 | -1391.1027 | -548.9095 | -1275.8013 | 0.5668 | 0.9212 | 0.8187 | 0.9461 |     1 |       1 |     0.8265 |         14.7995 |   -24.7655 |         0.8766
+18000 | -483.0709 | -1116.6493 | -548.9095 | -1275.8013 | 0.6214 | 0.9302 | 0.8237 |   0.95 |     1 |       1 |     0.8209 |         18.5866 |   -41.2064 |         0.8772
+21000 | -465.0444 | -1079.5698 | -191.4576 |  -287.8655 | 0.6622 | 0.9376 | 0.8244 | 0.9537 | 0.905 |  0.9979 |      0.833 |         21.3202 |   -55.2376 |         0.8785
+24000 | -446.7707 |  -949.3819 | -149.0709 |  -183.1581 | 0.6922 | 0.9427 | 0.8269 | 0.9561 |  0.62 |  0.9229 |     0.9383 |          27.789 |   -67.3977 |          0.869
+27000 | -268.6627 |  -462.8547 | -141.3784 |  -169.9547 |  0.705 | 0.9384 | 0.8269 | 0.9491 | 0.335 |  0.6983 |     1.1272 |         40.5342 |   -74.2265 |         0.8496
+30000 | -187.5983 |  -252.9842 | -142.3964 |  -171.3167 | 0.7078 | 0.9158 | 0.8269 | 0.9216 |  0.05 |  0.3684 |     1.3636 |         50.6825 |   -76.1439 |         0.8336
+⠼ training ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸ 100% • step 29999/30000 0:06:38 0:00:01
+  testing  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 100% • step 200/200     0:00:41 0:00:00
 ... saving data ...
 👍 Data saved
 ✅ Run over
 ```
 
 - After `steps`, the next columns denote the expected return (both γ-discounted
-  and not) of the training (exploration) and testing (greedy) policy. Runs
-  also report `value_start`, the critic's value of the first state of the
-  training episodes under the policy, averaged over the same episodes as
-  `train (γ)`. With a soft Q-critic (SAC with an entropy bonus), the value
-  includes the entropy bonuses of the later states, so it is not comparable
-  with the values of PPO and DQN.
+  and not) of the training (exploration) and testing (greedy) policy.
 - The next four are coverage and entropy of the state-action and state-only spaces.
 - The next is the ε-value of the policy (linearly decaying in this example).
 - Then there are algorithm-specific statistics, averaged over all updates since
@@ -333,8 +329,8 @@ Then, there are two default scripts to visualize the results (both save files un
 **<ins>Interactive.</ins>** Generate interactive curve plots or heatmaps, where
 you can select the statistic to display, the seeds, switch scale, zoom in/out, ...
 ```
-python interactive_curves.py -f data_example --sweep=example -v --stats train test loss --with_seeds
-python interactive_heatmaps.py -f data_example --sweep=example -v --progression_step=0.1
+python interactive_curves.py -f data_example --sweep=example -v --stats train test value_loss --with_seeds
+python interactive_heatmaps.py -f data_example --sweep=example -v --progression_step=0.1 --rng_seed 0 1 2
 ```
 
 <p align="center">

@@ -28,10 +28,12 @@ import matplotlib.colors as mc
 from matplotlib import font_manager
 from matplotlib import pyplot as plt
 from pathvalidate import sanitize_filename
+from tqdm import tqdm
 
 from src.utils.id import (
     CONFIG_ID,
     SEED,
+    compose_configs,
     composed_config,
     decode_stat,
     load_yaml,
@@ -42,7 +44,6 @@ from src.utils.matching import (
     is_null,
     native,
     null_mask,
-    select_rows,
     split_config_label,
     value_str,
 )
@@ -551,6 +552,7 @@ def composed_sweep_mask(
     sweep: list,
     global_sweep: dict,
     assigned: tuple = LABEL_KEYS,
+    progress: bool = False,
 ) -> tuple[pd.Series, str]:
     """The rows whose whole recorded configuration is one a sweep COMPOSES, as
     (mask, message).
@@ -570,6 +572,10 @@ def composed_sweep_mask(
     was launched from, and a composed config holds a group as its contents rather
     than under the group's own name, so comparing them would fail every row. The
     contents are compared, which is what decides the config.
+
+    The configurations not composed yet are composed in worker processes (see
+    src.utils.id.compose_configs). `progress` shows a tqdm bar over them, and
+    another over the configurations as the runs are matched against them.
 
     The message says how the comparison was split, for a caller being verbose."""
 
@@ -592,11 +598,19 @@ def composed_sweep_mask(
         key: series for key, series in as_str.items() if key not in constant
     }
 
+    configs = [
+        tuple(format_override(k, v) for k, v in hp.items())
+        for hp in expand_sweep(global_sweep, sweep)
+    ]
+    compose_configs(configs, progress=progress)
     composed = pd.Series(False, index=df.index)
-    for hp in expand_sweep(global_sweep, sweep):
-        flat = composed_config(
-            tuple(format_override(k, v) for k, v in hp.items())
-        )
+    for overrides in tqdm(
+        configs,
+        desc="Matching runs",
+        unit="config",
+        disable=not progress,
+    ):
+        flat = composed_config(overrides)
         # A key the composed config sets and the data has no column for is a
         # key no run recorded, so no run has this configuration. A null is
         # the exception: an absent column already means null everywhere.
@@ -1541,14 +1555,12 @@ class Block:
     index: int = 0
 
 
-def make_block(label, frame, axes, index=0):
-    """Assign axes alternately to nested column and row levels, outermost first,
-    and return the Block they make.
+def make_block(label, frame, cols, rows, index=0):
+    """Return the Block with column levels `cols` and row levels `rows`.
 
-    `axes` is [(hyperparameter column, its values)] in the order they should
-    nest."""
+    `cols` and `rows` are each [(hyperparameter column, its values)], nested in
+    their order, outermost first."""
 
-    cols, rows = axes[0::2], axes[1::2]
     return Block(
         label=label,
         df=frame,
@@ -1568,33 +1580,49 @@ def iter_cells(block):
     One mask per row and one per column, intersected per cell: a column's mask is
     the same under every row, and building it again for each of them would cost a
     pass over the frame -- a whole column scan where the value is null, see
-    null_mask -- for a result already in hand."""
+    null_mask -- for a result already in hand. Every row and column parameter is
+    rendered by value_str once per block (see value_strs), and each mask compares
+    against those strings."""
 
+    strs = value_strs(block.df, [*block.row_params, *block.col_params])
     col_masks = [
-        mask_of(block.df, block.col_params, col_vals)
+        mask_of(block.df, block.col_params, col_vals, strs)
         for col_vals in block.col_combos
     ]
     for r, row_vals in enumerate(block.row_combos):
-        row_mask = mask_of(block.df, block.row_params, row_vals)
+        row_mask = mask_of(block.df, block.row_params, row_vals, strs)
         for c, col_vals in enumerate(block.col_combos):
             cell = block.df[row_mask & col_masks[c]]
             yield r, row_vals, c, col_vals, cell
 
 
-def mask_of(frame, params, values):
+def value_strs(frame, params):
+    """Return the columns of `frame` named in `params` as value_str renders them,
+    as {column: Series}, for mask_of to compare against. A parameter the frame
+    has no column for is left out."""
+
+    return {p: frame[p].map(value_str) for p in params if p in frame.columns}
+
+
+def mask_of(frame, params, values, strs=None):
     """Return the mask of the rows whose `params` hold `values`.
 
     A column the data never recorded holds null for every row, so it matches a
     declared null and nothing else -- which is what makes a declared value with no
     runs an empty cell instead of a crash. A null goes through `null_mask`, so a
-    value and a cell of the grid read a null the same way, subtree and all."""
+    value and a cell of the grid read a null the same way, subtree and all.
 
+    `strs` holds columns of `frame` already rendered by value_strs; a column it
+    does not hold is rendered here, once per call."""
+
+    strs = strs or {}
     mask = pd.Series(True, index=frame.index)
     for p, v in zip(params, values):
         if is_null(v):
             mask &= null_mask(frame, p)
         elif p in frame.columns:
-            mask &= frame[p].map(value_str) == value_str(v)
+            column = strs[p] if p in strs else frame[p].map(value_str)
+            mask &= column == value_str(v)
         else:
             mask &= pd.Series(False, index=frame.index)
     return mask
@@ -1643,17 +1671,6 @@ def values_of(frame, col, declared=None):
     for d in declared:
         rest.pop(value_str(d), None)
     return list(declared) + list(rest.values())
-
-
-def varies(frame, col):
-    """Return whether `col` holds more than one distinct value in `frame`.
-
-    Compared through value_str, so 64 and 64.0 count once and list-valued
-    hyperparameters can be counted at all -- the numpy arrays they arrive as are
-    unhashable. A column the frame does not have is null for every row, which is
-    one value, not several."""
-
-    return col in frame.columns and frame[col].map(value_str).nunique() > 1
 
 
 def label_of(labels, params, values):
@@ -1859,19 +1876,27 @@ def series_of(frame, stat):
     # what the cell was run at, and taking it from whichever row ends up first
     # afterwards would report another run's training length.
     recorded_steps = frame[STEPS].dropna()
+    # The columns read below. The deduplication copies only these.
+    used = [stat_col, STEPS_STAT] + ([SEED] if SEED in frame.columns else [])
     if SEED in frame.columns:
-        # Only among the rows that record one: drop_duplicates counts two NaNs as
-        # the same value, so runs recording no seed would collapse into one --
-        # which is a run dropped from the band rather than a duplicate removed
-        # from it.
+        # Only among the rows that record one: duplicated counts two NaNs as the
+        # same value, so runs recording no seed would collapse into one -- which
+        # is a run dropped from the band rather than a duplicate removed from it.
+        # A recorded seed never equals a NaN one, so the rows recording no seed
+        # leave the flags of the others unchanged.
         # A cell can hold several configurations that ran the same seeds, so a
         # run is a (config ID, seed) pair.
         run_key = [CONFIG_ID, SEED] if CONFIG_ID in frame.columns else [SEED]
-        seeded = frame[SEED].notna()
-        frame = pd.concat([
-            frame[seeded].drop_duplicates(subset=run_key),
-            frame[~seeded],
+        seeded = frame[SEED].notna().to_numpy()
+        duplicate = frame[run_key].duplicated().to_numpy()
+        # The first row of each seeded run, then every row recording no seed.
+        order = np.concatenate([
+            np.flatnonzero(seeded & ~duplicate),
+            np.flatnonzero(~seeded),
         ])
+        frame = frame[used].iloc[order]
+    else:
+        frame = frame[used]
     valid = frame[stat_col].notna() & frame[STEPS_STAT].notna()
     raw = frame.loc[valid, stat_col]
     raw_x = frame.loc[valid, STEPS_STAT]
@@ -1926,13 +1951,15 @@ def series_of(frame, stat):
         )
     # One step per row of the values: a column recorded shorter than its run's
     # steps leaves the steps past its end without a value.
-    values = pd.concat([pd.Series(a) for a in arrays], axis=1)
+    values = np.full((max(len(a) for a in arrays), len(arrays)), np.nan)
+    for j, a in enumerate(arrays):
+        values[:len(a), j] = a
     x = x[:len(values)]
     # A statistic first recorded after the run's first logged step is NaN in
     # every seed before it. Those steps are dropped, so `x` starts at the first
     # step any seed recorded the statistic at.
-    first = int(np.argmax(values.notna().any(axis=1).to_numpy()))
-    return values.iloc[first:].reset_index(drop=True), x[first:], steps, seeds
+    first = int(np.argmax(~np.isnan(values).all(axis=1)))
+    return pd.DataFrame(values[first:]), x[first:], steps, seeds
 
 
 # -----------------------------------------------------------------------------
@@ -1977,24 +2004,28 @@ class SweepLayout:
         self.labels = labels
         self.curves = curves
         self.vprint = vprint or (lambda *a: None)
-        self._entry_rows = {}
+        # One mask per entry, over the whole frame, of the rows whose whole
+        # configuration the entry composes (see composed_sweep_mask). The
+        # comparison is made row by row, so the mask of an environment's rows is
+        # this mask indexed by them. A tqdm bar counts the entries.
+        self._entry_masks = [
+            composed_sweep_mask(df, [entry], global_sweep)[0]
+            for entry in tqdm(sweep, desc="Matching sweep entries", unit="entry")
+        ]
         self._curve_axes = None
+        self._axis_roles = None
 
-    def entry_rows(self, i, entry):
-        """The rows `entry` selects across every environment, not only the one
+    def entry_rows(self, i):
+        """Return the rows whose whole configuration sweep entry `i` composes
+        (see composed_sweep_mask), across every environment, not only the one
         being laid out.
 
         The values an axis takes are read from here, so the same axis has the
         same rows and columns in every grid. They are read from this entry's rows
         only, though: a value another entry declares belongs to another block,
-        and would show up as a row or column that can never be filled.
+        and would show up as a row or column that can never be filled."""
 
-        Filled on first use and kept: `blocks` runs once per environment, and
-        this slice depends on the entry alone."""
-
-        if i not in self._entry_rows:
-            self._entry_rows[i] = self.df[select_rows(self.df, entry)[0]]
-        return self._entry_rows[i]
+        return self.df[self._entry_masks[i]]
 
     def blocks(self, df_env):
         """Lay one environment's runs out and return (blocks, curve axes).
@@ -2005,7 +2036,21 @@ class SweepLayout:
         figure. They are empty under `curves=False`.
 
         An axis is what the sweep DECLARES, not what the data happens to hold: a
-        declared value with no runs still gets its row, column or curve."""
+        declared value with no runs still gets its row, column or curve.
+
+        The keys with more than one value in any entry, outside `global_sweep`,
+        are taken in the order the sweep file first declares them and alternate
+        between columns and rows, columns first. Each key keeps that role in
+        every block, nested in the order its entry declares it.
+
+        A block holds the runs whose whole configuration its entry composes (see
+        composed_sweep_mask), so a run agreeing with an entry on the keys the
+        entry declares, but set apart by a key another entry declares, stays out
+        of it. A configuration two entries both compose is in both blocks.
+
+        `df_env` is a slice of the rows of the frame the layout was built on,
+        since each block's rows are read from its entry's mask (see __init__) by
+        their index."""
 
         # The environment separates figures and the seed is the confidence band,
         # so neither can be a row, a column or a curve within one figure.
@@ -2035,15 +2080,28 @@ class SweepLayout:
                         )
         curve_axes = self._curve_axes
 
+        # A key that splits the grid of any entry is a column in every block or
+        # a row in every block. The keys alternate between the two in the order
+        # the sweep file first declares them, columns first.
+        if self._axis_roles is None:
+            keys = []
+            for entry in self.sweep:
+                for key, declared in entry.items():
+                    if (
+                        key not in self.global_sweep
+                        and len(declared) > 1
+                        and ("hyperparameter", key) in hp_cols
+                        and key not in keys
+                    ):
+                        keys.append(key)
+            self._axis_roles = {
+                key: "col" if j % 2 == 0 else "row" for j, key in enumerate(keys)
+            }
+
         blocks = []
         matched = pd.Series(False, index=df_env.index)
         for i, entry in enumerate(self.sweep):
-            mask, unconstrained = select_rows(df_env, entry)
-            if unconstrained:
-                print(
-                    f"WARNING: sweep entry {i + 1} keys not in the data, "
-                    f"not used to select its rows: {unconstrained}"
-                )
+            mask = self._entry_masks[i].loc[df_env.index]
             sub = df_env[mask]
             matched |= mask
             if sub.empty:
@@ -2065,7 +2123,7 @@ class SweepLayout:
                 ):
                     axes.append((
                         col,
-                        values_of(self.entry_rows(i, entry), col, declared),
+                        values_of(self.entry_rows(i), col, declared),
                     ))
             # The sweep file decides the layout. A hyperparameter it does not
             # declare never becomes an axis, however much it varies in the rows
@@ -2078,13 +2136,22 @@ class SweepLayout:
             )
             # Keys that vary only together with a declared key put one run in
             # each cell, so only variation within one combination of the
-            # declared keys is reported.
+            # declared keys is reported. Each column is rendered by value_str
+            # once, and its distinct values are counted per combination, so 64
+            # and 64.0 count once and list values are hashable.
             by = [sub[c].map(value_str) for c in taken if c in sub.columns]
-            groups = [g for _, g in sub.groupby(by)] if by else [sub]
-            merged = [
-                c[1] for c in hp_cols
-                if c not in taken and any(varies(g, c) for g in groups)
-            ]
+            rest = [c for c in hp_cols if c not in taken]
+            merged = []
+            if rest:
+                strs = pd.DataFrame(
+                    {c: sub[c].map(value_str) for c in rest},
+                    index=sub.index,
+                )
+                counts = (
+                    strs.groupby(by).nunique() if by
+                    else strs.nunique().to_frame().T
+                )
+                merged = [c[1] for c in rest if (counts[c] > 1).any()]
             if merged:
                 becomes = (
                     "those runs are averaged into one curve" if self.curves
@@ -2106,7 +2173,9 @@ class SweepLayout:
             # run here leaves no block, and a caller laying the environments over
             # each other matches them by this number. A position would put one
             # entry's cells under another entry's label.
-            blocks.append(make_block(pinned, sub, axes, index=i))
+            cols = [a for a in axes if self._axis_roles[a[0][1]] == "col"]
+            rows = [a for a in axes if self._axis_roles[a[0][1]] == "row"]
+            blocks.append(make_block(pinned, sub, cols, rows, index=i))
 
         unmatched = int((~matched).sum())
         if unmatched:
@@ -2172,11 +2241,14 @@ def keep_composed_runs(df, sweep, global_sweep, verb: str, vprint=lambda *a: Non
     An entry declares part of a configuration; the rest comes from the config
     files it selects and from configs/default.yaml under them, so a run launched
     before any of those changed no longer belongs to the sweep even where every
-    key the entry declares still agrees."""
+    key the entry declares still agrees.
+
+    Two tqdm bars count the sweep's configurations, as they are composed and as
+    the runs are matched against them."""
 
     if df.empty:
         return df
-    composed, message = composed_sweep_mask(df, sweep, global_sweep)
+    composed, message = composed_sweep_mask(df, sweep, global_sweep, progress=True)
     vprint(f"\n{message}")
     outside = int((~composed).sum())
     if outside:
@@ -2231,12 +2303,33 @@ _PAGE_TEMPLATE = """<!doctype html>
 <body>
 <div id="tabs"></div>
 <div id="panels"></div>
+__DATA__
 <script type="text/javascript">
   const panels = __PANELS_JSON__;
   const tabsEl = document.getElementById('tabs');
   const panelsEl = document.getElementById('panels');
   const views = [];
-  const drawn = [];
+  // The panel on screen, the bound param values of each panel left since it was
+  // drawn, and the value each param bound to an input (a dropdown, a slider, a
+  // checkbox) had in the panel left last that holds it.
+  let current = null;
+  const carried = [];
+  const shared = {};
+
+  // Whether input-bound param `p` can take `value`: one of its options for a
+  // select or a radio, a number within its bounds for a range, a boolean for a
+  // checkbox, anything for another input.
+  function accepts(p, value) {
+    const b = p.bind;
+    if (b.options) { return b.options.some(o => o === value); }
+    if (b.input === 'range') {
+      return typeof value === 'number'
+        && (b.min === undefined || value >= b.min)
+        && (b.max === undefined || value <= b.max);
+    }
+    if (b.input === 'checkbox') { return typeof value === 'boolean'; }
+    return true;
+  }
 
   // Where a rejected spec is reported. Vega-Lite leaves an empty page and says
   // why in the console, which is nowhere anyone looks; put it where the plots go.
@@ -2245,30 +2338,117 @@ _PAGE_TEMPLATE = """<!doctype html>
       '<pre style="color:#a00;white-space:pre-wrap">' + err + '</pre>';
   }
 
+  // The rows of a panel whose spec names its data in `datasets`, which html_page
+  // writes into a JSON block of their own, `data<i>`. They are parsed into the
+  // panel's spec when the panel is shown, and taken off every spec of the panel
+  // (each key starting with 'spec') when it is left, so only the panel on screen
+  // holds its rows as objects. A dataset is written either as its rows or
+  // grouped (see html_page), and expanded into its rows here.
+  function expandRows(data) {
+    if (Array.isArray(data)) { return data; }
+    const rows = data.rows;
+    data.groups.forEach(g => {
+      const names = Object.keys(g.columns);
+      const n = names.length ? g.columns[names[0]].length : 0;
+      for (let j = 0; j < n; j++) {
+        const row = Object.assign({}, g.fields);
+        names.forEach(name => {
+          const value = g.columns[name][j];
+          if (value !== null) { row[name] = value; }
+        });
+        rows.push(row);
+      }
+    });
+    return rows;
+  }
+  function loadData(i) {
+    const block = document.getElementById('data' + i);
+    if (!block) { return; }
+    const datasets = JSON.parse(block.textContent);
+    Object.keys(datasets).forEach(name => { datasets[name] = expandRows(datasets[name]); });
+    panels[i].spec.datasets = datasets;
+  }
+  function releaseData(i) {
+    if (!document.getElementById('data' + i)) { return; }
+    Object.keys(panels[i]).filter(k => k.startsWith('spec')).forEach(k => {
+      delete panels[i][k].datasets;
+    });
+  }
+
   // Clear a panel's controls and embed `spec` into it, handing the view back.
+  // The embeds of a panel run one at a time, in the order asked: each starts
+  // after the one before it has finished. A panel left while it was being
+  // embedded has its view and plots released when the embed finishes, and hands
+  // back undefined. The spec is copied when the embed is asked for, so an embed
+  // still waiting when its panel is left keeps the rows it was asked with.
+  //
+  // `embeds` holds the vega-embed result of each panel's view. A view is
+  // released through its result's finalize, which also removes the listeners
+  // vega-embed added beside the view; those hold the spec and its rows. The
+  // queue in `embedding` resolves to nothing, so it holds no view once its embed
+  // has finished.
+  const embedding = [];
+  const embeds = [];
   function embedInto(i, spec) {
-    if (views[i]) { views[i].finalize(); }
-    document.getElementById('controls' + i).innerHTML = '';
-    return vegaEmbed('#vis' + i, spec,
-              {actions: {export: true, source: false, compiled: false, editor: false},
-               bind: '#controls' + i})
-      .then(result => (views[i] = result.view))
-      .catch(err => { showError(i, err); });
+    const asked = Object.assign({}, spec);
+    const run = (embedding[i] || Promise.resolve()).then(() => {
+      if (embeds[i]) { embeds[i].finalize(); embeds[i] = null; views[i] = null; }
+      document.getElementById('controls' + i).innerHTML = '';
+      return vegaEmbed('#vis' + i, asked,
+                {actions: {export: true, source: false, compiled: false, editor: false},
+                 bind: '#controls' + i})
+        .then(result => {
+          if (i !== current) {
+            result.finalize();
+            document.getElementById('vis' + i).innerHTML = '';
+            document.getElementById('controls' + i).innerHTML = '';
+            return undefined;
+          }
+          embeds[i] = result;
+          return (views[i] = result.view);
+        })
+        .catch(err => { showError(i, err); });
+    });
+    embedding[i] = run.then(() => undefined);
+    return run;
   }
 
 __RENDER__
 
+  // Only the panel on screen holds a view and its rows. The panel left keeps its
+  // bound param values, its input-bound ones go into `shared`, and its view,
+  // plots and rows are released. A panel is embedded when it is shown: vega
+  // sizes a chart from its container, and a hidden one has no width. It is
+  // shown with the values it was left with, overridden by every value in
+  // `shared` that its own input-bound param of the same name accepts.
   function show(i) {
+    if (current === i) { return; }
+    if (current !== null && views[current]) {
+      const view = views[current];
+      carried[current] = {};
+      (panels[current].spec.params || []).filter(p => p.bind).forEach(p => {
+        try {
+          const value = view.signal(p.name);
+          carried[current][p.name] = value;
+          if (p.bind.input) { shared[p.name] = value; }
+        } catch (e) {}
+      });
+      embeds[current].finalize();
+      embeds[current] = null;
+      views[current] = null;
+      document.getElementById('vis' + current).innerHTML = '';
+      document.getElementById('controls' + current).innerHTML = '';
+    }
+    if (current !== null) { releaseData(current); }
+    current = i;
     Array.from(panelsEl.children).forEach((p, j) => p.hidden = j !== i);
     Array.from(tabsEl.children).forEach((b, j) => b.className = j === i ? 'active' : '');
-    // Embed on first view: vega sizes a chart from its container, and a hidden
-    // one has no width, so drawing every panel up front lays them all out wrong.
-    if (!drawn[i]) {
-      drawn[i] = true;
-      render(i, null);
-    } else {
-      redraw(i);
-    }
+    loadData(i);
+    const carry = Object.assign({}, carried[i] || {});
+    (panels[i].spec.params || []).filter(p => p.bind && p.bind.input).forEach(p => {
+      if (p.name in shared && accepts(p, shared[p.name])) { carry[p.name] = shared[p.name]; }
+    });
+    render(i, Object.keys(carry).length ? carry : null);
   }
 
   panels.forEach((panel, i) => {
@@ -2291,19 +2471,73 @@ __RENDER__
 """
 
 
+def records_of(frame):
+    """Return the rows of `frame` as dicts, in order, each without the fields it
+    holds a null or NaN in.
+
+    Vega reads a missing field as invalid, the same as a NaN, and JSON has no
+    NaN. The rows are grouped by which of their fields are null, and each group
+    is converted by one `to_dict` call over the columns it fills."""
+
+    if frame.empty:
+        return []
+    null = frame.isna().to_numpy()
+    patterns, group = np.unique(null, axis=0, return_inverse=True)
+    group = group.reshape(-1)
+    records = [{} for _ in range(len(frame))]
+    for k, pattern in enumerate(patterns):
+        rows = np.flatnonzero(group == k)
+        filled = frame.iloc[rows, np.flatnonzero(~pattern)]
+        for i, record in zip(rows, filled.to_dict(orient="records")):
+            records[i] = record
+    return records
+
+
 def html_page(title: str, panels: list, render_js: str) -> str:
     """Build one interactive page and return it as text. The page loads Vega,
     Vega-Lite and Vega-Embed from a CDN, so opening it needs internet access.
 
     `render_js` is the JavaScript that draws a panel: it must define
     `render(i, carry)`, which embeds panel `i` (see embedInto) carrying the
-    values in `carry`, and `redraw(i)`, which the shell calls when a panel
-    already drawn is shown again -- for a page with nothing to redo, a function
-    that returns."""
+    values in `carry`. The shell calls it every time a panel is shown, with the
+    bound param values the panel had when it was last left, or null when there
+    are none. A param bound to an input (a dropdown, a slider, a checkbox) is
+    shared across panels by name: the value it had in the panel left last that
+    holds it overrides the panel's own, when the panel's input accepts it. Only
+    the panel on screen holds a view.
+
+    A panel whose `spec` holds `datasets` has them written into a JSON block of
+    their own, `<script type="application/json" id="data<i>">`, and left out of
+    the spec. The shell parses the block into `spec.datasets` when the panel is
+    shown and deletes `datasets` from every key of the panel starting with
+    "spec" when it is left. `panels` itself is not modified.
+
+    A dataset is either a list of rows or a grouped form,
+    `{"rows": [...], "groups": [{"fields": {...}, "columns": {...}}, ...]}`.
+    The grouped form stands for its `rows`, followed by one row per position of
+    each group's column arrays, all of equal length: the group's `fields` plus
+    each column's value at that position, with a null leaving the field out of
+    the row. The shell expands it into those rows when the panel is shown."""
+
+    shell_panels, blocks = [], []
+    for i, panel in enumerate(panels):
+        spec = panel["spec"]
+        if "datasets" in spec:
+            # Every `<` written as its JSON unicode escape: JSON holds one only
+            # inside a string, where the escape reads back as the same text, and
+            # a `</script>` in a label would otherwise end the block.
+            text = json.dumps(spec["datasets"]).replace("<", "\\u003c")
+            blocks.append(f'<script type="application/json" id="data{i}">{text}</script>')
+            panel = {
+                **panel,
+                "spec": {k: v for k, v in spec.items() if k != "datasets"},
+            }
+        shell_panels.append(panel)
 
     return (
         _PAGE_TEMPLATE
         .replace("__TITLE__", title)
         .replace("__RENDER__", render_js)
-        .replace("__PANELS_JSON__", json.dumps(panels))
+        .replace("__PANELS_JSON__", json.dumps(shell_panels))
+        .replace("__DATA__", "\n".join(blocks))
     )

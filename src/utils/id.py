@@ -4,12 +4,14 @@ import json
 import os
 import re
 import yaml
+from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
 from omegaconf import DictConfig, OmegaConf, open_dict
 from omegaconf.errors import OmegaConfBaseException
 from hydra import compose, initialize_config_dir
 from hydra.core.hydra_config import HydraConfig
 from rich import print
+from tqdm import tqdm
 
 from src.utils.misc import atomic_open
 from src.utils.paths import CONFIG_DIR
@@ -170,13 +172,55 @@ def id_of(identity: str, n_chars: int = CONFIG_ID_LEN) -> str:
     return digest[:n_chars]
 
 
-@lru_cache(maxsize=None)
-def _composed_config(overrides: tuple) -> dict:
+# The flat configs composed so far, keyed by their overrides tuple. Filled by
+# _composed_config and compose_configs.
+_COMPOSED = {}
+
+
+def _compose_flat(overrides: tuple) -> dict:
     """Return the flat config that `overrides` compose, without the keys in
-    DROPPED_CFG_KEYS. The result is cached: every call with the same
-    `overrides` returns the same object."""
+    DROPPED_CFG_KEYS."""
 
     return flatten_cfg(strip_config(compose_cfg(overrides)), drop_interpolations=False)
+
+
+def _composed_config(overrides: tuple) -> dict:
+    """Return the flat config that `overrides` compose, without the keys in
+    DROPPED_CFG_KEYS. The result is cached in _COMPOSED: every call with the
+    same `overrides` returns the same object."""
+
+    if overrides not in _COMPOSED:
+        _COMPOSED[overrides] = _compose_flat(overrides)
+    return _COMPOSED[overrides]
+
+
+def compose_configs(all_overrides, progress: bool = False):
+    """Compose every overrides tuple in `all_overrides` that is not cached yet,
+    in a pool of one worker process per CPU, and cache the results for
+    composed_config. `progress` shows a tqdm bar over the configs composed.
+
+    Under the spawn start method the workers re-import the main module, so a
+    script that reaches this call runs its work under
+    `if __name__ == "__main__":`."""
+
+    missing = [o for o in dict.fromkeys(all_overrides) if o not in _COMPOSED]
+    if not missing:
+        return
+    workers = min(len(missing), os.cpu_count() or 1)
+    with ProcessPoolExecutor(workers) as pool:
+        flats = pool.map(
+            _compose_flat,
+            missing,
+            chunksize=max(1, len(missing) // (4 * workers)),
+        )
+        for overrides, flat in tqdm(
+            zip(missing, flats),
+            total=len(missing),
+            desc="Composing sweep",
+            unit="config",
+            disable=not progress,
+        ):
+            _COMPOSED[overrides] = flat
 
 
 def composed_config(overrides: tuple) -> dict:
@@ -187,8 +231,9 @@ def composed_config(overrides: tuple) -> dict:
 
     Values holding "${" are kept (drop_interpolations=False).
 
-    `overrides` is a tuple (rather than a list) so the composition is cached.
-    Each call returns its own deep copy of the cached result.
+    `overrides` is a tuple (rather than a list) so the composition is cached,
+    by this function or by compose_configs. Each call returns its own deep copy
+    of the cached result.
     """
 
     return copy.deepcopy(_composed_config(overrides))

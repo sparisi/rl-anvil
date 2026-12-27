@@ -11,6 +11,34 @@ from tqdm import tqdm
 _UMASK = os.umask(0)
 os.umask(_UMASK)
 
+# ProcessPoolExecutor on Windows accepts at most this many workers.
+MAX_WINDOWS_WORKERS = 61
+
+
+def default_workers() -> int:
+    """Return the number of CPUs this process may run on: the CPU affinity where
+    the platform reports it (a SLURM allocation sets it), os.cpu_count()
+    otherwise.
+    """
+
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+def pool_workers(n_tasks: int | None = None) -> int:
+    """Return the number of worker processes for a pool running `n_tasks` tasks:
+    default_workers(), at most `n_tasks` when it is given, and at most
+    MAX_WINDOWS_WORKERS on Windows.
+    """
+
+    workers = default_workers()
+    if n_tasks is not None:
+        workers = min(workers, n_tasks)
+    if os.name == "nt":
+        workers = min(workers, MAX_WINDOWS_WORKERS)
+    return workers
+
 # https://stackoverflow.com/a/47722393/754136
 def random_choice(p: np.array, rng_generator: np.random.Generator, axis: int = -1):
     """

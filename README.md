@@ -62,7 +62,7 @@ pip install git+https://github.com/sparisi/gym_gridworlds.git
 ## Quick Demo
 ```
 python main.py environment=gymnasium/pendulum_discrete algorithm=dqn_eps_greedy results.data_dir=data_demo results.save_videos=True results.save_heatmaps=True results.save_memory=True experiment.training_steps=30000 experiment.testing_points=25
-python merge_media.py -f data_demo/f07c10e5 -n 10 --resize_videos=0.5 --gif --frameskip_videos=1
+python merge_media.py -f data_demo/557369b7 -n 10 --resize_videos=0.5 --gif --frameskip_videos=1
 ```
 
 This will train Double DQN on the [Pendulum](https://gymnasium.farama.org/environments/classic_control/pendulum/)
@@ -70,12 +70,12 @@ environment, save heatmaps of the Q-function and (discretized) state visits,
 videos of the greedy policies at testing checkpoints, and the whole replay memory.  
 Here is what you will see printed on screen during training.
 
-> `f07c10e5` is the ID the above configuration hashes to (see [`src/utils/id.py`](src/utils/id.py)).
+> `557369b7` is the ID the above configuration hashes to (see [`src/utils/id.py`](src/utils/id.py)).
 
 
 ```shell
-💾 Data will be saved at data_demo\f07c10e5\0
-🚀 Running configuration f07c10e5 (seed 0)
+💾 Data will be saved at data_demo\557369b7\0
+🚀 Running configuration 557369b7 (seed 0)
 💻 (Critic) Running PyTorch on CPU
 steps | train (γ) |      train |  test (γ) |       test |   sa_% |   sa_h |    s_% |    s_h |   eps | entropy
 10000 | -532.2273 | -1238.1306 | -548.9095 | -1275.8013 | 0.4662 | 0.9026 | 0.8137 | 0.9443 |     1 |       1

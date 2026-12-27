@@ -28,10 +28,11 @@ Controls
   Memory checkpoint
                 a slider over the checkpoints of the replay memory the visits
                 are counted up to (see --progression_step), shown as a
-                percentage of the memory. Its step is the greatest common
-                divisor of the checkpoints' percentages, so every checkpoint is
-                reachable whatever --progression_step is. A position between two
-                checkpoints draws the last one at or below it.
+                percentage of the memory, to six decimals. Its step is the
+                greatest common divisor of the checkpoints' percentages, so
+                every checkpoint is reachable whatever --progression_step is. A
+                position between two checkpoints draws the last one at or below
+                it.
   Map           the map drawn, named by its key.
   Seed          the seed drawn. Seeds are not averaged: every seed is read, and
                 one is shown at a time. --rng_seed cuts the dropdown down to the
@@ -65,6 +66,7 @@ import json
 import math
 import os
 from concurrent.futures import ProcessPoolExecutor
+from fractions import Fraction
 from itertools import repeat
 from pathlib import Path
 
@@ -74,7 +76,7 @@ from tqdm import tqdm
 
 from src.utils.id import flatten_cfg, read_run_cfg
 from src.utils.matching import assign_configs, load_config_group, value_str
-from src.utils.misc import make_vprint
+from src.utils.misc import make_vprint, pool_workers
 from src.utils.plot import (
     ALGO,
     ENV,
@@ -335,6 +337,13 @@ RENDER_JS = """
 """
 
 
+def percent_of(fraction):
+    """Return a fraction of the memory as a percentage, rounded to six decimals,
+    as a Fraction."""
+
+    return Fraction(str(round(fraction * 100, 6)))
+
+
 def build_spec(
     datasets,
     blocks,
@@ -369,24 +378,35 @@ def build_spec(
     # The slider moves over the checkpoints' percentages of the memory, in steps
     # of their greatest common divisor, so every checkpoint is a position it can
     # land on: a --progression_step that does not divide 1 puts the appended full
-    # memory off the step's own grid, and the step shrinks to reach it. A
-    # position between two checkpoints draws the last checkpoint at or below it,
-    # whose index in `fractions` is `p_i`.
-    percents = [round(f * 100) for f in fractions]
+    # memory off the step's own grid, and the step shrinks to reach it. The
+    # percentages are exact fractions (see percent_of), so a checkpoint between
+    # two whole percentages keeps its own position. A position between two
+    # checkpoints draws the last checkpoint at or below it, whose index in
+    # `fractions` is `p_i`. The comparison allows for the rounding of the
+    # browser's arithmetic on the slider's value.
+    percents = [percent_of(f) for f in fractions]
+    denominator = math.lcm(*(p.denominator for p in percents))
+    step = Fraction(
+        math.gcd(*(int(p * denominator) for p in percents)),
+        denominator,
+    )
     index_expr = " : ".join(
-        [f"p_pct >= {p} ? {i}" for i, p in reversed(list(enumerate(percents)))]
+        [
+            f"p_pct >= {float(p)} - 1e-9 ? {i}"
+            for i, p in reversed(list(enumerate(percents)))
+        ]
         + ["0"]
     )
 
     params = [
         {
             "name": "p_pct",
-            "value": percents[-1],
+            "value": float(percents[-1]),
             "bind": {
                 "input": "range",
-                "min": percents[0],
-                "max": percents[-1],
-                "step": math.gcd(*percents) or 1,
+                "min": float(percents[0]),
+                "max": float(percents[-1]),
+                "step": float(step),
                 "name": "Memory checkpoint: ",
             },
         },
@@ -862,12 +882,12 @@ if __name__ == "__main__":
     vprint(f"Checkpoints: {FRACTIONS}")
 
     # The runs with nothing saved yet are in the frame to hold their cells, not to
-    # be drawn. The others are read in a pool of one worker process per CPU, each
+    # be drawn. The others are read in a pool of pool_workers processes, each
     # worker holding one memory at a time, and come back in the frame's order.
     maps = {}  # run name -> {fraction: {map key: 2D array}}
     to_load = [name for name in df.index if mem_files[name] is not None]
     if to_load:
-        workers = min(len(to_load), os.cpu_count() or 1)
+        workers = pool_workers(len(to_load))
         with ProcessPoolExecutor(workers) as pool:
             outcomes = pool.map(
                 load_memory_maps,
@@ -927,7 +947,7 @@ if __name__ == "__main__":
             continue
         for block in blocks:
             vprint(
-                f"{block.label}: "
+                f"Block {block.label or block.index + 1}: "
                 f"{len(block.row_combos)}x{len(block.col_combos)} cell(s), "
                 f"columns {[c[1] for c in block.col_params]}, "
                 f"rows {[c[1] for c in block.row_params]}"
@@ -1022,7 +1042,7 @@ if __name__ == "__main__":
                                 "fields": {
                                     **base,
                                     "_i": frac_i,
-                                    "_pct": round(frac * 100),
+                                    "_pct": float(percent_of(frac)),
                                     "_key": key,
                                 },
                                 # Finite: the bins taken are the ones not NaN.

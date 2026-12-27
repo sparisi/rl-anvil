@@ -193,7 +193,8 @@ def format_override(key, value):
     analysis side reads that back it is indistinguishable from a key the run
     never recorded, which is why src.utils.matching.is_null treats the two as one
     value -- see that module's docstring. Anything comparing a sweep-declared
-    value against recorded data must go through matching.select_rows.
+    value against recorded data must compare through matching.value_str, and
+    match a declared null with matching.null_mask.
 
     What this renders feeds compose_cfg, whose output is hashed into the
     config_id. Rendering only has to preserve the VALUE Hydra parses: quoting

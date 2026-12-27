@@ -13,7 +13,7 @@ from hydra.core.hydra_config import HydraConfig
 from rich import print
 from tqdm import tqdm
 
-from src.utils.misc import atomic_open
+from src.utils.misc import atomic_open, pool_workers
 from src.utils.paths import CONFIG_DIR
 
 
@@ -196,7 +196,7 @@ def _composed_config(overrides: tuple) -> dict:
 
 def compose_configs(all_overrides, progress: bool = False):
     """Compose every overrides tuple in `all_overrides` that is not cached yet,
-    in a pool of one worker process per CPU, and cache the results for
+    in a pool of pool_workers worker processes, and cache the results for
     composed_config. `progress` shows a tqdm bar over the configs composed.
 
     Under the spawn start method the workers re-import the main module, so a
@@ -206,7 +206,7 @@ def compose_configs(all_overrides, progress: bool = False):
     missing = [o for o in dict.fromkeys(all_overrides) if o not in _COMPOSED]
     if not missing:
         return
-    workers = min(len(missing), os.cpu_count() or 1)
+    workers = pool_workers(len(missing))
     with ProcessPoolExecutor(workers) as pool:
         flats = pool.map(
             _compose_flat,

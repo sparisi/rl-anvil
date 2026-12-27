@@ -13,7 +13,7 @@ from tqdm import tqdm
 
 from src.utils.id import CONFIG_ID, SEED, flatten_cfg, make_id, read_run_cfg
 from src.utils.matching import value_str
-from src.utils.misc import atomic_open
+from src.utils.misc import MAX_WINDOWS_WORKERS, atomic_open, default_workers
 
 # Minimum number of rows in each row group of the merged parquet file.
 MIN_ROW_GROUP_ROWS = 10_000
@@ -25,21 +25,7 @@ MIN_ROW_GROUP_ROWS = 10_000
 # down and at least 1.
 CONFIG_DIRS_PER_PART = 8
 
-# ProcessPoolExecutor on Windows accepts at most this many workers.
-MAX_WINDOWS_WORKERS = 61
-
 CFG_DIR_COL = ("_meta", "cfg_dir")
-
-
-def default_workers() -> int:
-    """Return the number of CPUs this process may run on: the CPU affinity where
-    the platform reports it (a SLURM allocation sets it), os.cpu_count()
-    otherwise.
-    """
-
-    if hasattr(os, "sched_getaffinity"):
-        return len(os.sched_getaffinity(0))
-    return os.cpu_count() or 1
 
 
 def check_column_types(flat_cfgs) -> None:

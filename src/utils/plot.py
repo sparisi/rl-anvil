@@ -2,7 +2,7 @@
 curves.
 
 The value conventions and the run matching these rest on (`is_null`,
-`value_str`, `assign_configs`, `select_rows`) are in src.utils.matching, which
+`value_str`, `null_mask`, `assign_configs`) are in src.utils.matching, which
 imports no plotting library.
 """
 
@@ -547,12 +547,24 @@ def entry_rows(frame, as_str, cache, env, index, entry, ignored, matched):
     return cache[key]
 
 
+def recorded_strs(df: pd.DataFrame, assigned: tuple = LABEL_KEYS) -> dict:
+    """Return the hyperparameter columns of `df` rendered by value_str, as
+    {key: Series}, without the columns `assigned` names (see
+    composed_sweep_mask)."""
+
+    return {
+        c[1]: df[c].map(value_str) for c in df.columns
+        if c[0] == "hyperparameter" and c[1] not in assigned
+    }
+
+
 def composed_sweep_mask(
     df: pd.DataFrame,
     sweep: list,
     global_sweep: dict,
     assigned: tuple = LABEL_KEYS,
     progress: bool = False,
+    as_str: dict | None = None,
 ) -> tuple[pd.Series, str]:
     """The rows whose whole recorded configuration is one a sweep COMPOSES, as
     (mask, message).
@@ -577,15 +589,15 @@ def composed_sweep_mask(
     src.utils.id.compose_configs). `progress` shows a tqdm bar over them, and
     another over the configurations as the runs are matched against them.
 
+    `as_str` is recorded_strs of `df` and `assigned`, for a caller matching the
+    same frame several times; None renders it here.
+
     The message says how the comparison was split, for a caller being verbose."""
 
-    recorded = {
-        c[1]: c for c in df.columns
-        if c[0] == "hyperparameter" and c[1] not in assigned
-    }
     # value_str once per column, not once per configuration: the comparison below
     # runs for every combination the sweep declares.
-    as_str = {key: df[col].map(value_str) for key, col in recorded.items()}
+    if as_str is None:
+        as_str = recorded_strs(df, assigned)
     # A column holding one value throughout cannot tell two runs apart, so it is
     # checked once per configuration as a scalar instead of as a mask over every
     # row. A configuration that disagrees on one of them matches no run, and the
@@ -2007,9 +2019,11 @@ class SweepLayout:
         # One mask per entry, over the whole frame, of the rows whose whole
         # configuration the entry composes (see composed_sweep_mask). The
         # comparison is made row by row, so the mask of an environment's rows is
-        # this mask indexed by them. A tqdm bar counts the entries.
+        # this mask indexed by them. A tqdm bar counts the entries. The columns
+        # are rendered by value_str once and shared by every entry.
+        as_str = recorded_strs(df)
         self._entry_masks = [
-            composed_sweep_mask(df, [entry], global_sweep)[0]
+            composed_sweep_mask(df, [entry], global_sweep, as_str=as_str)[0]
             for entry in tqdm(sweep, desc="Matching sweep entries", unit="entry")
         ]
         self._curve_axes = None
@@ -2473,15 +2487,19 @@ __RENDER__
 
 def records_of(frame):
     """Return the rows of `frame` as dicts, in order, each without the fields it
-    holds a null or NaN in.
+    holds a null, a NaN or an infinity in.
 
     Vega reads a missing field as invalid, the same as a NaN, and JSON has no
-    NaN. The rows are grouped by which of their fields are null, and each group
-    is converted by one `to_dict` call over the columns it fills."""
+    NaN or infinity. The rows are grouped by which of their fields are missing,
+    and each group is converted by one `to_dict` call over the columns it
+    fills."""
 
     if frame.empty:
         return []
     null = frame.isna().to_numpy()
+    for j, dtype in enumerate(frame.dtypes):
+        if pd.api.types.is_float_dtype(dtype):
+            null[:, j] |= np.isinf(frame.iloc[:, j].to_numpy())
     patterns, group = np.unique(null, axis=0, return_inverse=True)
     group = group.reshape(-1)
     records = [{} for _ in range(len(frame))]
@@ -2510,7 +2528,8 @@ def html_page(title: str, panels: list, render_js: str) -> str:
     their own, `<script type="application/json" id="data<i>">`, and left out of
     the spec. The shell parses the block into `spec.datasets` when the panel is
     shown and deletes `datasets` from every key of the panel starting with
-    "spec" when it is left. `panels` itself is not modified.
+    "spec" when it is left. `panels` itself is not modified. A NaN or an
+    infinity in `datasets` raises a ValueError, since the block is JSON.
 
     A dataset is either a list of rows or a grouped form,
     `{"rows": [...], "groups": [{"fields": {...}, "columns": {...}}, ...]}`.
@@ -2525,8 +2544,10 @@ def html_page(title: str, panels: list, render_js: str) -> str:
         if "datasets" in spec:
             # Every `<` written as its JSON unicode escape: JSON holds one only
             # inside a string, where the escape reads back as the same text, and
-            # a `</script>` in a label would otherwise end the block.
-            text = json.dumps(spec["datasets"]).replace("<", "\\u003c")
+            # a `</script>` in a label would otherwise end the block. The block
+            # is read with JSON.parse, which rejects NaN and Infinity, so a
+            # non-finite value raises here.
+            text = json.dumps(spec["datasets"], allow_nan=False).replace("<", "\\u003c")
             blocks.append(f'<script type="application/json" id="data{i}">{text}</script>')
             panel = {
                 **panel,

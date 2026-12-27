@@ -139,6 +139,7 @@ import itertools
 import json
 import os
 from ast import literal_eval
+from concurrent.futures import Future, ProcessPoolExecutor
 
 import numpy as np
 import pandas as pd
@@ -162,7 +163,7 @@ from src.utils.matching import (
     split_config_label,
     value_str,
 )
-from src.utils.misc import make_vprint
+from src.utils.misc import make_vprint, pool_workers
 from src.utils.plot import (
     ALGO,
     ENV,
@@ -299,6 +300,10 @@ POOLED_COLOR = "#444444"
 # ", " followed by the next name and its "=", so a ", " inside a value stays.
 LEGEND_LABEL_EXPR = "split(datum.label, regexp(', (?=[^,= ]+=)'))"
 
+# The fields that tell the runs of a block's seed rows apart: the cell, the
+# curve, the statistic and the run within the curve.
+SEED_RUN_KEYS = ["_row", "_col", "_curve", "statistic", "_run"]
+
 # TIME is where a run records how long it took: one number for the whole run, in
 # seconds, which is why it cannot be a curve and gets a mode of its own.
 
@@ -306,6 +311,10 @@ LEGEND_LABEL_EXPR = "split(datum.label, regexp(', (?=[^,= ]+=)'))"
 # because the values did not decode look the same as bars missing because no run
 # was timed, so the two cases are counted separately and reported.
 unreadable_times = 0
+
+# The process pool that bootstraps the rows of the "Curves IQM" mode while the
+# curves are read (see rows_of), set by the main block under --with_rliable.
+IQM_POOL = None
 
 # The curves whose seeds were scored over different numbers of points (see
 # count_ragged). Nothing on the page shows it, so they are collected and
@@ -353,10 +362,11 @@ def rows_of(frame, stat):
     """The rows one curve contributes and the seeds behind them, as
     `(rows, seeds)`. `rows` maps a row kind, the `_kind` its rows carry, to a
     DataFrame of them: "agg", the mean and CI through the same ci_bounds the
-    figures use; "iqm" under --with_rliable (see iqm_rows); "seed", one raw value
-    per (seed, x) under --with_seeds; "auc", one area for the bars; and "violin",
-    the scores of every run. A kind with no row is left out, and `rows` is empty
-    when the statistic does not decode as a curve.
+    figures use; "iqm" under --with_rliable, a Future of IQM_POOL that resolves
+    to the DataFrame of iqm_rows, possibly empty; "seed", one raw value per
+    (seed, x) under --with_seeds; "auc", one area for the bars; and "violin",
+    the scores of every run. A DataFrame kind with no row is left out, and
+    `rows` is empty when the statistic does not decode as a curve.
 
     `seeds` is what actually became a curve, which is not what the frame holds:
     series_of drops a seed recorded twice and one whose curve has no finite
@@ -389,7 +399,7 @@ def rows_of(frame, stat):
         }),
     }
     if args.with_rliable:
-        rows["iqm"] = iqm_rows(series, x)
+        rows["iqm"] = IQM_POOL.submit(iqm_rows, values, x, args.rliable_reps)
     # `_run` is the column a run came from: two configurations of one curve can
     # share a seed number, and each run is drawn and smoothed as its own line.
     if args.with_seeds:
@@ -432,17 +442,22 @@ def rows_of(frame, stat):
             "_run": np.arange(len(scores)),
             "_kind": "violin",
         })
-    return {kind: part for kind, part in rows.items() if len(part)}, seeds
+    rows = {
+        kind: part for kind, part in rows.items()
+        if isinstance(part, Future) or len(part)
+    }
+    return rows, seeds
 
 
-def iqm_rows(series, x):
+def iqm_rows(values, x, reps):
     """Return the rows of the "Curves IQM" mode for one curve as a DataFrame: the
-    IQM over its seeds at every point, with its 95% bootstrap interval.
+    IQM over its seeds at every point, with its 95% bootstrap interval over
+    `reps` replicates. `values` is the (points, seeds) array of the curve and
+    `x` its steps.
 
     The bootstrap resamples whole runs, so every seed needs a value at every
     point it is taken at, and a point where any seed has none is left out."""
 
-    values = series.to_numpy(dtype=float)
     kept = np.all(np.isfinite(values), axis=1)
     if not kept.any():
         return pd.DataFrame()
@@ -450,7 +465,7 @@ def iqm_rows(series, x):
     point, lo, hi = interval_estimates(
         iqm,
         values[kept][:, :, None],
-        reps=args.rliable_reps,
+        reps=reps,
     )
     return pd.DataFrame({
         "x": x[kept],
@@ -604,10 +619,10 @@ def declared_rows(df_env, env_stem):
     A sweep may declare several environments while this is called once per
     environment, so combinations belonging to another environment are skipped.
 
-    Rows are selected as select_rows selects them for one value per key: a null
-    goes through null_mask, a key the data has no column for constrains nothing,
-    and any other value is compared through value_str. The declared columns are
-    rendered once per call and each null mask is computed once per key."""
+    Rows are selected one value per key: a null goes through null_mask, a key
+    the data has no column for constrains nothing, and any other value is
+    compared through value_str. The declared columns are rendered once per call
+    and each null mask is computed once per key."""
 
     configs = list(expand_sweep(global_sweep, sweep))
     strs = value_strs(
@@ -821,7 +836,7 @@ def build_avg_auc_spec(rows, block_labels, curve_domain):
             "spec": {
                 "width": CELL_WIDTH,
                 "height": CELL_HEIGHT,
-                "transform": [{"filter": "datum.statistic === p_stat"}],
+                "transform": [{"filter": "datum.statistic === p_statistic"}],
                 "layer": [
                     {
                         "mark": {
@@ -908,7 +923,7 @@ def build_avg_auc_spec(rows, block_labels, curve_domain):
             ]
         },
         "params": [{
-            "name": "p_stat",
+            "name": "p_statistic",
             "value": statistics[0],
             "bind": {
                 "input": "select",
@@ -1178,7 +1193,7 @@ def build_rliable_spec(runs, curve_domain):
             },
         ]
 
-    selected = "datum.statistic === p_stat && datum.type === p_type"
+    selected = "datum.statistic === p_statistic && datum.type === p_type"
     charts = [
         {
             "title": "Aggregate metrics (normalized score)",
@@ -1328,7 +1343,7 @@ def build_rliable_spec(runs, curve_domain):
         },
         "params": [
             {
-                "name": "p_stat",
+                "name": "p_statistic",
                 "value": statistics[0],
                 "bind": {
                     "input": "select",
@@ -1509,7 +1524,7 @@ def build_param_spec(rows):
                 },
             },
             {
-                "name": "p_stat",
+                "name": "p_statistic",
                 "value": stats[0],
                 "bind": {
                     "input": "select",
@@ -1521,7 +1536,7 @@ def build_param_spec(rows):
         # Cut before the facet, not inside it: a run that does not vary the chosen
         # hyperparameter has no slot to be drawn in, so there is no cell to empty.
         "transform": [
-            {"filter": "datum.statistic === p_stat"},
+            {"filter": "datum.statistic === p_statistic"},
             {"calculate": by_param("hp"), "as": "_val"},
             {"calculate": by_param("i"), "as": "_i"},
             {"filter": "datum._val != null"},
@@ -1671,6 +1686,28 @@ def build_param_spec(rows):
     }
 
 
+def seed_groups(frame):
+    """Return the seed rows in `frame` as the groups of html_page's grouped form,
+    one per run of a curve and statistic. A group's `fields` are the fields its
+    rows share, without the missing ones (see records_of), and its columns are
+    `x` and `value`, with null for a value that is not finite."""
+
+    if frame.empty:
+        return []
+    shared = [c for c in frame.columns if c not in ("x", "value")]
+    groups = []
+    for _, run in frame.groupby(SEED_RUN_KEYS, sort=False, dropna=False):
+        value = run["value"].to_numpy(dtype=float)
+        groups.append({
+            "fields": records_of(run[shared].iloc[:1])[0],
+            "columns": {
+                "x": run["x"].tolist(),
+                "value": np.where(np.isfinite(value), value, None).tolist(),
+            },
+        })
+    return groups
+
+
 def panel_data(long_df, filter_fields, block_labels):
     """Return what the spec of one environment's panel reads from its rows, as a
     dict. build_spec takes it, and the four variants of a panel (log axis, same
@@ -1682,7 +1719,8 @@ def panel_data(long_df, filter_fields, block_labels):
     step of each statistic; `n_slots`, the number of bar slots in a cell;
     `options`, the values of each filter field; `symlog_constant`, the
     threshold of the log axis, or None when no field has one; and `datasets`,
-    the rows of each block under the name `block_<index>`."""
+    the rows of each block under the name `block_<index>`, in html_page's
+    grouped form when the block has seed rows."""
 
     # An extra column at the end of every row, holding that row's runs over
     # again: one violin per configuration says how each did, and this one says
@@ -1821,12 +1859,24 @@ def panel_data(long_df, filter_fields, block_labels):
     # NaN in, which Vega reads as invalid, the same as a NaN.
     #
     # One dataset per block, which the block names as its data, so a block reads
-    # its own rows only.
-    datasets = {f"block_{index}": [] for index, _ in block_labels}
+    # its own rows only. Under --with_seeds the dataset is in html_page's grouped
+    # form: the seed rows of one run share every field but `x` and `value`, so a
+    # run is one group holding those two as columns (see seed_groups).
+    block_rows = {index: [] for index, _ in block_labels}
+    block_groups = {index: [] for index, _ in block_labels}
     for index, rows in long_df.groupby("_block"):
-        datasets[f"block_{int(index)}"] = records_of(rows)
+        seeded = (rows["_kind"] == "seed").to_numpy()
+        block_rows[int(index)] = records_of(rows[~seeded])
+        block_groups[int(index)] = seed_groups(rows[seeded])
     for anchor in anchors:
-        datasets[f"block_{anchor['_block']}"].append(anchor)
+        block_rows[anchor["_block"]].append(anchor)
+    datasets = {
+        f"block_{index}": (
+            {"rows": block_rows[index], "groups": block_groups[index]}
+            if block_groups[index] else block_rows[index]
+        )
+        for index, _ in block_labels
+    }
 
     return {
         "seeds": seeds,
@@ -2181,11 +2231,13 @@ def build_spec(
     # screen, and the anchors (see below), which every mode reads. Every layer of
     # a cell sits under one parent filtering on this (see `group`), so the rows of
     # the other modes and of the other statistic are never copied. A timing row
-    # carries no statistic (see `time_filter`).
+    # carries no statistic (see `time_filter`). A seed row passes only for the
+    # seed on screen, since "(all)" draws the mean.
     mode_rows = (
         "datum._anchor === 1 || ("
         "(datum._kind === 'time' || datum.statistic === p_statistic) && ("
-        f"({curve_mode} && indexof(['agg', 'iqm', 'seed'], datum._kind) >= 0)"
+        f"({curve_mode} && (indexof(['agg', 'iqm'], datum._kind) >= 0"
+        " || (datum._kind === 'seed' && datum.seed === p_seed)))"
         f" || (p_mode === '{AUC_BARS}' && datum._kind === 'auc')"
         f" || (p_mode === '{TIME_BARS}' && datum._kind === 'time')"
         f" || (indexof(p_mode || '', '{VIOLIN_PREFIX}') === 0"
@@ -3019,9 +3071,11 @@ def build_spec(
     }
 
 
-# The worker processes of compose_configs re-import this module under the spawn
-# start method, and they need only the definitions above.
+# The worker processes of compose_configs and of IQM_POOL re-import this module
+# under the spawn start method, and they need only the definitions above.
 if __name__ == "__main__":
+    if args.with_rliable:
+        IQM_POOL = ProcessPoolExecutor(pool_workers())
     parquet_path = os.path.join(args.folder, args.parquet)
     df = pd.read_parquet(parquet_path)
     vprint(f"\nLoaded parquet file from: {parquet_path}")
@@ -3160,7 +3214,7 @@ if __name__ == "__main__":
         curve_combos = list(itertools.product(*[v for _, v in curve_axes]))
         for block in blocks:
             vprint(
-                f"{block.label}: "
+                f"Block {block.label or block.index + 1}: "
                 f"{len(block.row_combos)}x{len(block.col_combos)} cell(s), "
                 f"columns {[c[1] for c in block.col_params]}, "
                 f"rows {[c[1] for c in block.row_params]}"
@@ -3324,6 +3378,16 @@ if __name__ == "__main__":
             )
             ragged_curves.clear()
 
+        # The IQM rows come back from IQM_POOL (see rows_of). A curve with no point
+        # every seed recorded has none, and its part is dropped with its fields.
+        resolved = [
+            (part.result() if isinstance(part, Future) else part, part_base)
+            for part, part_base in zip(parts, part_bases)
+        ]
+        resolved = [(part, part_base) for part, part_base in resolved if len(part)]
+        parts = [part for part, _ in resolved]
+        part_bases = [part_base for _, part_base in resolved]
+
         # A timing row alone is not a panel: it has no x of its own, and the grid is
         # laid out on the span the curves cover.
         if not any(part["_kind"].iat[0] != "time" for part in parts):
@@ -3382,6 +3446,9 @@ if __name__ == "__main__":
             f"  Panel: {env_name}  ({len(long_df)} rows, {len(fields)} filters, "
             f"{len(blocks)} block(s))"
         )
+
+    if IQM_POOL is not None:
+        IQM_POOL.shutdown()
 
     # Environments the sweep declares that left no run at all. The loop above walks
     # what the data holds, so it never reaches them.

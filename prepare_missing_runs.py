@@ -57,7 +57,6 @@ from pathlib import Path
 
 from tqdm import tqdm
 
-from process_data import MAX_WINDOWS_WORKERS, default_workers
 from src.utils.id import compose_cfg, flatten_cfg, make_id, read_run_cfg, strip_config
 from src.utils.matching import (
     exempt_key,
@@ -66,6 +65,7 @@ from src.utils.matching import (
     split_config_label,
     value_str,
 )
+from src.utils.misc import MAX_WINDOWS_WORKERS, default_workers
 from src.utils.paths import SWEEP_DIR
 from src.utils.plot import (
     PLOT_CONFIG_DIR,

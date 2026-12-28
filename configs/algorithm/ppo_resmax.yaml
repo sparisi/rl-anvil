@@ -11,6 +11,7 @@ agent:
     clip_eps: 0.2
     dual_clip: 3.0
     ratio_clip: True
+    normalize_advantages: False
     rho_max: 1.0
     c_max: 1.0
     critic_warm_up: 1000

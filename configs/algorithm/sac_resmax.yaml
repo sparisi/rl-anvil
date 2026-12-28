@@ -10,6 +10,7 @@ agent:
     update_actor: expected_actor
     critic_warm_up: 1000
     alpha: 0.2
+    normalize_advantages: False
   actor:
     id: NetworkActor
     distribution:

@@ -227,6 +227,9 @@ class Algorithm:
     log-probabilities of all actions, which only distributions over discrete
     actions have. reparam_actor needs retrace_critic and a
     distribution with reparameterized sampling (see NetworkActor.reparam_update).
+
+    `normalize_advantages` is read by the algorithms with clip_actor or
+    expected_actor.
     """
 
     def __init__(
@@ -303,7 +306,7 @@ class Algorithm:
         + 1e-8, their root mean square under the policy, and not centered.
         """
 
-        if not getattr(self, "normalize_advantages", False):
+        if not self.normalize_advantages:
             return adv
         if prob is None:
             return (adv - adv.mean()) / (adv.std() + 1e-8)

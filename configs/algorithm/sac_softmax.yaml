@@ -12,6 +12,7 @@ agent:
     alpha: 0.2
     target_entropy: null
     alpha_lrate: 0.001
+    normalize_advantages: False
     rho_max: 1.0
   actor:
     id: NetworkActor

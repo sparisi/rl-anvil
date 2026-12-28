@@ -31,7 +31,7 @@ agent:
       maxout_layers: 4
       dropout_p: 0.1
       bias: False
-      device: cpu
+      device: ${device}
       hidden_size: 64
       max_grad_norm: 1
       lrate: 0.001

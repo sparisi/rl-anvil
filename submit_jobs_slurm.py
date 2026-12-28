@@ -514,7 +514,7 @@ def submit_jobs(
             continue
         env, algo = hp_overrides["environment"], hp_overrides["algorithm"]
 
-        config_hp = {**hp_overrides, "agent.critic.approximator.device": device}
+        config_hp = {**hp_overrides, "device": device}
         config_overrides = [
             format_override(k, v)
             for k, v in config_hp.items()

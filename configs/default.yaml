@@ -18,6 +18,8 @@ meta:
   slurm_job_id: null
   git_hash: null
 
+device: cpu
+
 experiment:
   rng_seed: 0
   testing_points: 100

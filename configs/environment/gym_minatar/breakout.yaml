@@ -26,5 +26,4 @@ agent:
     gamma: 0.999
   critic:
     approximator:
-      device: cpu
       hidden_size: 128

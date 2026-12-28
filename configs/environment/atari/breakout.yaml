@@ -32,5 +32,4 @@ agent:
     batch_size: 512
   critic:
     approximator:
-      device: cpu
       hidden_size: 512

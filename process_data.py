@@ -13,7 +13,7 @@ from tqdm import tqdm
 
 from src.utils.id import CONFIG_ID, SEED, flatten_cfg, make_id, read_run_cfg
 from src.utils.matching import value_str
-from src.utils.misc import MAX_WINDOWS_WORKERS, atomic_open, default_workers
+from src.utils.misc import atomic_open, pool_workers
 
 # Minimum number of rows in each row group of the merged parquet file.
 MIN_ROW_GROUP_ROWS = 10_000
@@ -332,9 +332,7 @@ def process_data_folders(
             cfg_dirs.append(dirpath)
         dirnames.sort()
 
-    workers = workers or default_workers()
-    if os.name == "nt":
-        workers = min(workers, MAX_WINDOWS_WORKERS)
+    workers = pool_workers(workers=workers)
 
     parts_dir = parquet_path + ".parts"
     pool = ProcessPoolExecutor(max_workers=workers)

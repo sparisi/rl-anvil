@@ -65,7 +65,7 @@ from src.utils.matching import (
     split_config_label,
     value_str,
 )
-from src.utils.misc import MAX_WINDOWS_WORKERS, default_workers
+from src.utils.misc import pool_workers
 from src.utils.paths import SWEEP_DIR
 from src.utils.plot import (
     PLOT_CONFIG_DIR,
@@ -233,9 +233,7 @@ if __name__ == "__main__":
     # Read before the runs, so a sweep that does not exist stops the script at once.
     sweeps = sweep_files(args.sweep) if args.sweep else []
 
-    workers = args.workers or default_workers()
-    if os.name == "nt":
-        workers = min(workers, MAX_WINDOWS_WORKERS)
+    workers = pool_workers(workers=args.workers)
 
     with ProcessPoolExecutor(max_workers=workers) as pool:
         # --- The runs in the data directory ------------------------------------

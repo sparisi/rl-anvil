@@ -26,18 +26,19 @@ def default_workers() -> int:
     return os.cpu_count() or 1
 
 
-def pool_workers(n_tasks: int | None = None) -> int:
+def pool_workers(n_tasks: int | None = None, workers: int | None = None) -> int:
     """Return the number of worker processes for a pool running `n_tasks` tasks:
-    default_workers(), at most `n_tasks` when it is given, and at most
-    MAX_WINDOWS_WORKERS on Windows.
+    `workers`, or default_workers() when it is None or 0, at most `n_tasks` when
+    it is given, and at most MAX_WINDOWS_WORKERS on Windows.
     """
 
-    workers = default_workers()
+    workers = workers or default_workers()
     if n_tasks is not None:
         workers = min(workers, n_tasks)
     if os.name == "nt":
         workers = min(workers, MAX_WINDOWS_WORKERS)
     return workers
+
 
 # https://stackoverflow.com/a/47722393/754136
 def random_choice(p: np.array, rng_generator: np.random.Generator, axis: int = -1):

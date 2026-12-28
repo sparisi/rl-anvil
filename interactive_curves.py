@@ -316,6 +316,11 @@ unreadable_times = 0
 # curves are read (see rows_of), set by the main block under --with_rliable.
 IQM_POOL = None
 
+# The most (point, seed) values of a curve iqm_rows bootstraps in one call of
+# interval_estimates, so the memory each worker of IQM_POOL takes is bounded
+# however long the curve and however many its seeds.
+IQM_CELLS_PER_SLICE = 2_000
+
 # The curves whose seeds were scored over different numbers of points (see
 # count_ragged). Nothing on the page shows it, so they are collected and
 # reported. A set of curves rather than a count: rows_of runs once per
@@ -456,17 +461,22 @@ def iqm_rows(values, x, reps):
     `x` its steps.
 
     The bootstrap resamples whole runs, so every seed needs a value at every
-    point it is taken at, and a point where any seed has none is left out."""
+    point it is taken at, and a point where any seed has none is left out. The
+    points are bootstrapped in slices of at most IQM_CELLS_PER_SLICE values. The
+    replicates depend only on the number of seeds, so every slice draws the same
+    ones, and the intervals equal those of the whole curve bootstrapped at once."""
 
     kept = np.all(np.isfinite(values), axis=1)
     if not kept.any():
         return pd.DataFrame()
     # (points, seeds, one environment): the metrics reduce the last two axes.
-    point, lo, hi = interval_estimates(
-        iqm,
-        values[kept][:, :, None],
-        reps=reps,
-    )
+    scores = values[kept][:, :, None]
+    size = max(1, IQM_CELLS_PER_SLICE // scores.shape[1])
+    parts = [
+        interval_estimates(iqm, scores[start:start + size], reps=reps)
+        for start in range(0, len(scores), size)
+    ]
+    point, lo, hi = (np.concatenate(p) for p in zip(*parts))
     return pd.DataFrame({
         "x": x[kept],
         "iqm": point,
@@ -1695,17 +1705,24 @@ def seed_groups(frame):
     if frame.empty:
         return []
     shared = [c for c in frame.columns if c not in ("x", "value")]
-    groups = []
-    for _, run in frame.groupby(SEED_RUN_KEYS, sort=False, dropna=False):
-        value = run["value"].to_numpy(dtype=float)
-        groups.append({
-            "fields": records_of(run[shared].iloc[:1])[0],
+    run_of = frame.groupby(SEED_RUN_KEYS, sort=False, dropna=False).ngroup().to_numpy()
+    order = np.argsort(run_of, kind="stable")
+    starts = np.flatnonzero(np.diff(run_of[order], prepend=-1))
+    fields = records_of(frame[shared].iloc[order[starts]])
+    x = frame["x"].to_numpy()[order]
+    value = frame["value"].to_numpy(dtype=float)[order]
+    value = np.where(np.isfinite(value), value, None)
+    bounds = [*starts, len(order)]
+    return [
+        {
+            "fields": fields[k],
             "columns": {
-                "x": run["x"].tolist(),
-                "value": np.where(np.isfinite(value), value, None).tolist(),
+                "x": x[bounds[k]:bounds[k + 1]].tolist(),
+                "value": value[bounds[k]:bounds[k + 1]].tolist(),
             },
-        })
-    return groups
+        }
+        for k in range(len(starts))
+    ]
 
 
 def panel_data(long_df, filter_fields, block_labels):

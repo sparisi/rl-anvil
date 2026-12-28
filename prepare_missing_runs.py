@@ -14,7 +14,7 @@ With neither, the script ends without writing anything.
                     set of plot configs, and every one not marked `# skip` is read.
 
 Every configuration is composed through Hydra with the overrides
-submit_jobs_slurm.py adds to every run (the approximator devices, set by --cuda)
+submit_jobs_slurm.py adds to every run (the top-level `device`, set by --cuda)
 and the ones given with --with. Each distinct list of overrides is composed
 once. A configuration that both sources declare composes to the same
 config_id, and is checked and reported once. So is a configuration that several
@@ -203,7 +203,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--cuda",
         action="store_true",
-        help="Compose every configuration with the approximator devices set to cuda.",
+        help="Compose every configuration with the device set to cuda.",
     )
     parser.add_argument(
         "--with",
@@ -276,14 +276,10 @@ if __name__ == "__main__":
                         if named is None or split_config_label(value_str(named))[0] == env:
                             declared.append((launch_overrides({"environment": env}, dict(selector)), f"plot {name}", ignore))
 
-        # The Hydra overrides of each configuration, with the device overrides
+        # The Hydra overrides of each configuration, with the device override
         # submit_jobs_slurm.submit_jobs adds to every run and the --with ones.
-        devices = {
-            "agent.critic.approximator.device": device,
-            "agent.critic.approximator_visit.device": device,
-        }
         declared = [
-            (tuple(format_override(k, v) for k, v in {**hp, **devices}.items()) + tuple(args.extra), hp, source, ignore)
+            (tuple(format_override(k, v) for k, v in {**hp, "device": device}.items()) + tuple(args.extra), hp, source, ignore)
             for hp, source, ignore in declared
         ]
         unique = list(dict.fromkeys(overrides for overrides, *_ in declared))

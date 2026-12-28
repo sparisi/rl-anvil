@@ -32,7 +32,7 @@ DROPPED_CFG_KEYS = (
     "results",
     "tuned",
     "experiment.rng_seed",
-    # "agent.critic.approximator.device",
+    "device",
 )
 
 # The columns of the results table that hold a run's seed and its config ID.

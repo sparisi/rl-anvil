@@ -16,7 +16,6 @@ agent:
   critic:
     gamma: 0.999
     approximator:
-      device: cpu
       hidden_size: 128
       encoder:
         id: ConvEncoder

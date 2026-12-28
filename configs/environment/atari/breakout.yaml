@@ -24,7 +24,6 @@ agent:
   critic:
     batch_size: 512
     approximator:
-      device: cpu
       hidden_size: 512
       encoder:
         id: ConvEncoder

@@ -10,6 +10,8 @@ meta:
   slurm_job_id: null  # will be updated if the code runs on a SLURM job
   git_hash: null  # will be updated with the current Git hash
 
+device: cpu  # torch device of every network
+
 results:
   data_dir:  # directory where to save data
   save_memory:  # if True, the whole replay memory will be saved in data_dir
@@ -79,7 +81,7 @@ agent:
       maxout_layers:  # number of parallel linear experts to max over (Maxout layer width)
       bias:  # if True, linear layers have a bias term
       loss:  # torch.nn.functional loss name (e.g., mse_loss, huber_loss)
-      device: cpu  # torch device
+      device: ${device}  # torch device
       hidden_size: 32  # size of all linear layers
       dropout_p: 0.1  # dropout probability
       max_grad_norm: 10.0  # to clip the gradient

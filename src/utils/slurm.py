@@ -273,7 +273,7 @@ def job_config_id(hp_overrides, extra=(), defaults=()):
 
     `hp_overrides` must hold every override that reaches the config: the swept
     keys, `environment` and `algorithm` included, and anything the submission
-    script pins on top, such as the approximator device. `defaults` holds raw
+    script pins on top, such as the device. `defaults` holds raw
     override strings placed before them and `extra` raw override strings
     appended after them, in the same order as on the command line, so
     `hp_overrides` take precedence over `defaults` and `extra` over both.

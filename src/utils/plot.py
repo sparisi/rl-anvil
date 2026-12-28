@@ -2330,14 +2330,24 @@ __DATA__
   const tabsEl = document.getElementById('tabs');
   const panelsEl = document.getElementById('panels');
   const views = [];
+  // The names of the params bound to an input (a dropdown, a slider, a checkbox)
+  // that each panel keeps to itself. Every other input-bound param is shared
+  // across panels by name.
+  const localParams = new Set(__LOCAL_PARAMS__);
   // The panel on screen, the bound param values of each panel left since it was
-  // drawn, the value each param bound to an input (a dropdown, a slider, a
-  // checkbox) was changed to in the panel left last that changed it, and the
-  // value each input-bound param of the panel on screen was shown with.
+  // drawn, the value of each shared param (the one the first panel holding it
+  // was shown with, then the one it was changed to in the panel left last that
+  // changed it), and the value each shared param of the panel on screen was
+  // shown with.
   let current = null;
   const carried = [];
   const shared = {};
   let shown = {};
+
+  // Whether param `p` is shared across panels.
+  function isShared(p) {
+    return p.bind && p.bind.input && !localParams.has(p.name);
+  }
 
   // Whether input-bound param `p` can take `value`: one of its options for a
   // select or a radio, a number within its bounds for a range, a boolean for a
@@ -2439,12 +2449,13 @@ __DATA__
 __RENDER__
 
   // Only the panel on screen holds a view and its rows. The panel left keeps its
-  // bound param values, its input-bound ones that differ from the value the
-  // panel was shown with go into `shared`, and its view, plots and rows are
-  // released. A panel is embedded when it is shown: vega sizes a chart from its
-  // container, and a hidden one has no width. It is shown with the values it was
-  // left with, overridden by every value in `shared` that its own input-bound
-  // param of the same name accepts.
+  // bound param values, its shared ones that differ from the value the panel was
+  // shown with go into `shared`, and its view, plots and rows are released. A
+  // panel is embedded when it is shown: vega sizes a chart from its container,
+  // and a hidden one has no width. It is shown with the values it was left with,
+  // overridden by every value in `shared` that its own shared param of the same
+  // name accepts. A shared param that `shared` does not hold yet goes into it
+  // with the value the panel is shown with.
   function show(i) {
     if (current === i) { return; }
     if (current !== null && views[current]) {
@@ -2454,7 +2465,7 @@ __RENDER__
         try {
           const value = view.signal(p.name);
           carried[current][p.name] = value;
-          if (p.bind.input && value !== shown[p.name]) { shared[p.name] = value; }
+          if (isShared(p) && value !== shown[p.name]) { shared[p.name] = value; }
         } catch (e) {}
       });
       embeds[current].finalize();
@@ -2470,9 +2481,10 @@ __RENDER__
     loadData(i);
     const carry = Object.assign({}, carried[i] || {});
     shown = {};
-    (panels[i].spec.params || []).filter(p => p.bind && p.bind.input).forEach(p => {
+    (panels[i].spec.params || []).filter(isShared).forEach(p => {
       if (p.name in shared && accepts(p, shared[p.name])) { carry[p.name] = shared[p.name]; }
       shown[p.name] = p.name in carry ? carry[p.name] : p.value;
+      if (!(p.name in shared)) { shared[p.name] = shown[p.name]; }
     });
     render(i, Object.keys(carry).length ? carry : null);
   }
@@ -2523,7 +2535,7 @@ def records_of(frame):
     return records
 
 
-def html_page(title: str, panels: list, render_js: str) -> str:
+def html_page(title: str, panels: list, render_js: str, local_params: tuple = ()) -> str:
     """Build one interactive page and return it as text. The page loads Vega,
     Vega-Lite and Vega-Embed from a CDN, so opening it needs internet access.
 
@@ -2532,9 +2544,11 @@ def html_page(title: str, panels: list, render_js: str) -> str:
     values in `carry`. The shell calls it every time a panel is shown, with the
     bound param values the panel had when it was last left, or null when there
     are none. A param bound to an input (a dropdown, a slider, a checkbox) is
-    shared across panels by name: the value it had in the panel left last that
-    holds it overrides the panel's own, when the panel's input accepts it. Only
-    the panel on screen holds a view.
+    shared across panels by name, unless `local_params` names it: its shared
+    value is the one the first panel holding it was shown with, then the one it
+    was last changed to in a panel, and it overrides the panel's own when the
+    panel's input accepts it. A param named in `local_params` keeps a value of
+    its own in every panel. Only the panel on screen holds a view.
 
     A panel whose `spec` holds `datasets` has them written into a JSON block of
     their own, `<script type="application/json" id="data<i>">`, and left out of
@@ -2571,6 +2585,7 @@ def html_page(title: str, panels: list, render_js: str) -> str:
         _PAGE_TEMPLATE
         .replace("__TITLE__", title)
         .replace("__RENDER__", render_js)
+        .replace("__LOCAL_PARAMS__", json.dumps(list(local_params)))
         .replace("__PANELS_JSON__", json.dumps(shell_panels))
         .replace("__DATA__", "\n".join(blocks))
     )

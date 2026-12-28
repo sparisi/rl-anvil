@@ -43,9 +43,13 @@ Controls
                 across the whole environment. There is one range per map, since
                 the maps hold different quantities. Unticked, every cell takes
                 its range from its own map.
-  Log scale     colours the maps by log(count + 1).
+  Log scale     colours the maps by log(count + 1). Each tab keeps its own.
   Flip rows/cols
                 swaps the rows and the columns of every block, in every tab.
+
+Every other control is shared by the tabs that have it: a tab opens with the
+value it was last changed to in another tab, or else the value the first tab
+holding it opened with, when its own control offers that value.
 
 Hovering over a bin shows its count, the percentage of the memory it was
 counted over, and its position.
@@ -1092,7 +1096,7 @@ if __name__ == "__main__":
             f"Use --include/--exclude to pick between them."
         )
 
-    html = html_page(page_title, panels, RENDER_JS)
+    html = html_page(page_title, panels, RENDER_JS, local_params=("p_log",))
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(html)
 

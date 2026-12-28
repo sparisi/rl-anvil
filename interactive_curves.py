@@ -38,12 +38,16 @@ Controls
   Show          what a subplot draws, listed below.
   Smoothing     a slider over the half-width of a moving average applied to the
                 curves: 0, 5, 10, 15 or 20 points on either side of each point.
-                At 0 the curves are the raw values.
-  Log scale     puts the y axis into a symlog.
+                At 0 the curves are the raw values. Each tab keeps its own.
+  Log scale     puts the y axis into a symlog. Each tab keeps its own.
   Same y-lim    puts every subplot of the tab on one y range, running from the
                 lowest value drawn in it to the highest. It is taken over what is
                 on screen, so it follows the statistic, the mode and the curve
-                dropdowns.
+                dropdowns. Each tab keeps its own.
+
+Every other control is shared by the tabs that have it: a tab opens with the
+value it was last changed to in another tab, or else the value the first tab
+holding it opened with, when its own control offers that value.
 
 Dragging pans the x axis and the wheel zooms it; with shift held, both act on the
 y axis. Each block pans and zooms on its own, except for the y axis under "Same
@@ -3582,7 +3586,7 @@ if __name__ == "__main__":
         vprint(f"\nparameters: {len(param_rows)} run score(s)")
 
     with open(out_path, "w", encoding="utf-8") as f:
-        f.write(html_page(page_title, panels, RENDER_JS))
+        f.write(html_page(page_title, panels, RENDER_JS, local_params=("p_smooth",)))
 
     print(
         f"\n{len(envs_present)} environment(s), {total_cells} grid cell(s) total, "

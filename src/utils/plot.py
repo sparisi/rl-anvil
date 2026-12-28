@@ -2055,7 +2055,10 @@ class SweepLayout:
         The keys with more than one value in any entry, outside `global_sweep`,
         are taken in the order the sweep file first declares them and alternate
         between columns and rows, columns first. Each key keeps that role in
-        every block, nested in the order its entry declares it.
+        every block, nested in the order its entry declares it. An entry with two
+        or more such keys that all have the same role alternates its own keys
+        between columns and rows instead, columns first, in the order it
+        declares them.
 
         A block holds the runs whose whole configuration its entry composes (see
         composed_sweep_mask), so a run agreeing with an entry on the keys the
@@ -2096,7 +2099,9 @@ class SweepLayout:
 
         # A key that splits the grid of any entry is a column in every block or
         # a row in every block. The keys alternate between the two in the order
-        # the sweep file first declares them, columns first.
+        # the sweep file first declares them, columns first. An entry whose two
+        # or more axes all have one role alternates its own axes instead (see
+        # the end of the loop below).
         if self._axis_roles is None:
             keys = []
             for entry in self.sweep:
@@ -2189,6 +2194,8 @@ class SweepLayout:
             # entry's cells under another entry's label.
             cols = [a for a in axes if self._axis_roles[a[0][1]] == "col"]
             rows = [a for a in axes if self._axis_roles[a[0][1]] == "row"]
+            if len(axes) >= 2 and not (cols and rows):
+                cols, rows = axes[0::2], axes[1::2]
             blocks.append(make_block(pinned, sub, cols, rows, index=i))
 
         unmatched = int((~matched).sum())

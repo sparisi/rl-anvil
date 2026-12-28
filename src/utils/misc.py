@@ -28,8 +28,8 @@ def default_workers() -> int:
 
 def pool_workers(n_tasks: int | None = None, workers: int | None = None) -> int:
     """Return the number of worker processes for a pool running `n_tasks` tasks:
-    `workers`, or default_workers() when it is None or 0, at most `n_tasks` when
-    it is given, and at most MAX_WINDOWS_WORKERS on Windows.
+    `workers`, or default_workers() when `workers` is None or 0, at most `n_tasks`
+    when `n_tasks` is given, and at most MAX_WINDOWS_WORKERS on Windows.
     """
 
     workers = workers or default_workers()

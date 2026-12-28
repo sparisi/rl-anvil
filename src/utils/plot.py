@@ -2333,7 +2333,7 @@ __DATA__
   // The panel on screen, the bound param values of each panel left since it was
   // drawn, the value each param bound to an input (a dropdown, a slider, a
   // checkbox) was changed to in the panel left last that changed it, and the
-  // value each input-bound param of the panel on screen was drawn with.
+  // value each input-bound param of the panel on screen was shown with.
   let current = null;
   const carried = [];
   const shared = {};
@@ -2440,7 +2440,7 @@ __RENDER__
 
   // Only the panel on screen holds a view and its rows. The panel left keeps its
   // bound param values, its input-bound ones that differ from the value the
-  // panel was drawn with go into `shared`, and its view, plots and rows are
+  // panel was shown with go into `shared`, and its view, plots and rows are
   // released. A panel is embedded when it is shown: vega sizes a chart from its
   // container, and a hidden one has no width. It is shown with the values it was
   // left with, overridden by every value in `shared` that its own input-bound

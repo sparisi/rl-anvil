@@ -2331,11 +2331,13 @@ __DATA__
   const panelsEl = document.getElementById('panels');
   const views = [];
   // The panel on screen, the bound param values of each panel left since it was
-  // drawn, and the value each param bound to an input (a dropdown, a slider, a
-  // checkbox) had in the panel left last that holds it.
+  // drawn, the value each param bound to an input (a dropdown, a slider, a
+  // checkbox) was changed to in the panel left last that changed it, and the
+  // value each input-bound param of the panel on screen was drawn with.
   let current = null;
   const carried = [];
   const shared = {};
+  let shown = {};
 
   // Whether input-bound param `p` can take `value`: one of its options for a
   // select or a radio, a number within its bounds for a range, a boolean for a
@@ -2437,11 +2439,12 @@ __DATA__
 __RENDER__
 
   // Only the panel on screen holds a view and its rows. The panel left keeps its
-  // bound param values, its input-bound ones go into `shared`, and its view,
-  // plots and rows are released. A panel is embedded when it is shown: vega
-  // sizes a chart from its container, and a hidden one has no width. It is
-  // shown with the values it was left with, overridden by every value in
-  // `shared` that its own input-bound param of the same name accepts.
+  // bound param values, its input-bound ones that differ from the value the
+  // panel was drawn with go into `shared`, and its view, plots and rows are
+  // released. A panel is embedded when it is shown: vega sizes a chart from its
+  // container, and a hidden one has no width. It is shown with the values it was
+  // left with, overridden by every value in `shared` that its own input-bound
+  // param of the same name accepts.
   function show(i) {
     if (current === i) { return; }
     if (current !== null && views[current]) {
@@ -2451,7 +2454,7 @@ __RENDER__
         try {
           const value = view.signal(p.name);
           carried[current][p.name] = value;
-          if (p.bind.input) { shared[p.name] = value; }
+          if (p.bind.input && value !== shown[p.name]) { shared[p.name] = value; }
         } catch (e) {}
       });
       embeds[current].finalize();
@@ -2466,8 +2469,10 @@ __RENDER__
     Array.from(tabsEl.children).forEach((b, j) => b.className = j === i ? 'active' : '');
     loadData(i);
     const carry = Object.assign({}, carried[i] || {});
+    shown = {};
     (panels[i].spec.params || []).filter(p => p.bind && p.bind.input).forEach(p => {
       if (p.name in shared && accepts(p, shared[p.name])) { carry[p.name] = shared[p.name]; }
+      shown[p.name] = p.name in carry ? carry[p.name] : p.value;
     });
     render(i, Object.keys(carry).length ? carry : null);
   }

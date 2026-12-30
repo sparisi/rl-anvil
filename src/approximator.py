@@ -504,8 +504,9 @@ class DeepNetwork(FunctionApproximator, nn.Module):
         action_dim = len(batch_shapes)
 
         with torch.set_grad_enabled(with_gradient):
+            # torch.as_tensor keeps a tensor in its graph, while torch.asarray detaches it
             out = self._forward(
-                torch.asarray(state, dtype=torch.float, device=self.device),
+                torch.as_tensor(state, dtype=torch.float, device=self.device),
             ).view(*batch_shapes, self.n_output)
 
         if action is not None:
@@ -712,8 +713,9 @@ class DuelingRegressionNetwork(RegressionNetwork):
         action_dim = len(batch_shapes)
 
         with torch.set_grad_enabled(with_gradient):
+            # torch.as_tensor keeps a tensor in its graph, while torch.asarray detaches it
             a, v = self._forward(
-                torch.asarray(state, dtype=torch.float, device=self.device),
+                torch.as_tensor(state, dtype=torch.float, device=self.device),
             )
             a = a.view(*batch_shapes, self.n_output)
             v = v.view(*batch_shapes, 1)

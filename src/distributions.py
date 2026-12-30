@@ -280,12 +280,19 @@ class Gaussian(Distribution):
 
     with the sum over the dimensions mapped to the bounds. `log_prob` computes
     the sample u of an action from the noise ε that the action was drawn with,
-    if given, and otherwise recovers it from the action by inverting the map,
-    with tanh(u) clipped to ±(1 - δ) for the float32 machine epsilon δ, so
-    that an action at a bound has a finite sample.
+    if given, and otherwise recovers it from the action by inverting the map.
+    A float32 action does not determine a sample with |u_i| ≥ U, where U is
+    SAMPLE_MAX. Without the noise, the term of such a dimension is the
+    log-probability of all the samples past the limit,
 
-    Log-probabilities are log-densities, and the entropy is the differential
-    entropy (not normalized), estimated with `expectation`.
+        log P(u_i ≥ U) = log Φ((μ_i - U) / σ_i)      if u_i ≥ U
+        log P(u_i ≤ -U) = log Φ((-U - μ_i) / σ_i)    if u_i ≤ -U
+
+    where Φ is the cumulative distribution function of N(0, 1).
+
+    All the other terms of the log-probabilities are log-densities, and the
+    entropy is the differential entropy (not normalized), estimated with
+    `expectation`.
     `rsample` returns the action of u = μ + σ · ε for the noise ε,
     differentiable in x.
     Expectations E_π[fn(a, log π(a))] are estimated by the mean of fn over
@@ -296,6 +303,8 @@ class Gaussian(Distribution):
 
     LOG_STD_MIN = -5.0
     LOG_STD_MAX = 2.0
+    # atanh(1 - δ) for the float32 machine epsilon δ, rounded to float32.
+    SAMPLE_MAX = float(np.float32(np.arctanh(1.0 - float(np.finfo(np.float32).eps))))
 
     def __init__(
         self,
@@ -371,9 +380,9 @@ class Gaussian(Distribution):
 
     def _unsquash(self, act):
         """
-        Return the samples of the actions `act`, the inverse of `_squash` with
-        the clipping that the class describes. With `tanh_action`, the samples
-        are a float64 tensor.
+        Return the samples of the actions `act`, the inverse of `_squash`, with
+        the samples of the mapped dimensions clipped to ±SAMPLE_MAX. With
+        `tanh_action`, the samples are a float64 tensor.
         """
 
         if not self.tanh_action:
@@ -382,8 +391,7 @@ class Gaussian(Distribution):
         low, high = self._low.to(act), self._high.to(act)
         u = act.clone()
         tanh_u = 2.0 * (act[..., self._bounded] - low) / (high - low) - 1.0
-        delta = float(np.finfo(np.float32).eps)
-        u[..., self._bounded] = torch.atanh(tanh_u.clamp(-1.0 + delta, 1.0 - delta))
+        u[..., self._bounded] = torch.atanh(tanh_u.clamp(-1.0, 1.0)).clamp(-self.SAMPLE_MAX, self.SAMPLE_MAX)
         return u
 
     def log_prob(self, x, act=None, with_gradient=False, eps=None):
@@ -402,11 +410,19 @@ class Gaussian(Distribution):
             u = self._unsquash(act)
         u = torch.as_tensor(u, dtype=mean.dtype, device=mean.device)
         log_p = -0.5 * ((u - mean) / log_std.exp()) ** 2 - log_std - 0.5 * np.log(2.0 * np.pi)
-        log_p = log_p.sum(-1)
         if self.tanh_action:
             v = u[..., self._bounded]
             # log(1 - tanh(v)²) = 2 (log 2 - v - softplus(-2 v))
-            log_p = log_p - (2.0 * (np.log(2.0) - v - nn.functional.softplus(-2.0 * v))).sum(-1)
+            log_p_v = log_p[..., self._bounded] - 2.0 * (np.log(2.0) - v - nn.functional.softplus(-2.0 * v))
+            if eps is None:
+                mean_v = mean[..., self._bounded]
+                std_v = log_std[..., self._bounded].exp()
+                log_p_high = torch.special.log_ndtr((mean_v - self.SAMPLE_MAX) / std_v)
+                log_p_low = torch.special.log_ndtr((-self.SAMPLE_MAX - mean_v) / std_v)
+                log_p_v = torch.where(v >= self.SAMPLE_MAX, log_p_high, log_p_v)
+                log_p_v = torch.where(v <= -self.SAMPLE_MAX, log_p_low, log_p_v)
+            log_p = torch.cat([log_p[..., ~self._bounded], log_p_v], dim=-1)
+        log_p = log_p.sum(-1)
         return log_p if with_gradient else log_p.numpy()
 
     def rsample(self, x, eps):

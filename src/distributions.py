@@ -53,10 +53,11 @@ class Distribution(ABC):
         raise NotImplementedError(f"{type(self).__name__} has no reparameterized sampling.")
 
     @abstractmethod
-    def log_prob(self, x, act=None, with_gradient=False):
+    def log_prob(self, x, act=None, with_gradient=False, eps=None):
         """
         Return the log-probabilities of the actions `act`, as np.arrays, or as
-        tensors differentiable in x if `with_gradient`.
+        tensors differentiable in x if `with_gradient`. `eps` is the noise that
+        `rsample` drew the actions with, if known.
         """
 
     @abstractmethod
@@ -125,11 +126,11 @@ class Categorical(Distribution):
             values = p * fn(None, log_p)
         return np.where(p > 0.0, values, 0.0).sum(-1)
 
-    def log_prob(self, x, act=None, with_gradient=False):
+    def log_prob(self, x, act=None, with_gradient=False, eps=None):
         """
         Return the log-probabilities of the actions `act`, or of all the
         entries if `act` is None, as np.arrays, or as tensors differentiable in
-        x if `with_gradient`.
+        x if `with_gradient`. `eps` is not read.
         """
 
         log_p = self._log_probs(x)
@@ -335,13 +336,9 @@ class Gaussian(Distribution):
             self._high = torch.as_tensor(act_space.high[bounded])
 
     def n_outputs(self, act_space):
-        if not isinstance(act_space, gymnasium.spaces.Box):
-            raise ValueError(f"{type(self).__name__} needs a Box action space, got {type(act_space).__name__}.")
         return 2 * act_space.shape[0]
 
     def entropy_scale(self, act_space):
-        if not isinstance(act_space, gymnasium.spaces.Box):
-            raise ValueError(f"{type(self).__name__} needs a Box action space, got {type(act_space).__name__}.")
         return 1.0
 
     def expectation(self, x, fn, rng_generator):

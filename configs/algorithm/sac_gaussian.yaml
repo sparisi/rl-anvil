@@ -8,11 +8,11 @@ agent:
   algorithm:
     update_critic: retrace_critic
     update_actor: reparam_actor
+    normalize_advantages: False
     critic_warm_up: 1000
     alpha: 1.0
     target_entropy: -1.0
     alpha_lrate: 0.001
-    rho_max: 1.0
   actor:
     id: NetworkActor
     distribution:

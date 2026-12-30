@@ -18,7 +18,7 @@ agent:
     alpha: 0.2
     target_entropy: null
     alpha_lrate: 0.001
-    adv_lmbda: 0.8
+    adv_lmbda: 0.95
   critic:
     id: VNetwork
   actor:

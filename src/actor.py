@@ -187,11 +187,14 @@ class NetworkActor(Actor):
                 network),
             tau (float): Polyak averaging coefficient of the target network,
             distribution (DictConfig): configuration of the distribution,
-            pi (DictConfig): configuration of the network,
+            pi (DictConfig): configuration of the network. With continuous
+                actions, a loss other than nll_loss raises a ValueError,
             seed (int): seed to initialize the network for reproducibility,
         """
 
         Actor.__init__(self, critic, distribution, seed=seed, **kwargs)
+        if critic.n_actions is None and pi.loss.id != "nll_loss":
+            raise ValueError(f"{pi.loss.id} needs discrete actions: set agent.actor.pi.loss.id to nll_loss")
         self.target_copy_frequency = target_copy_frequency
         self.target_copy_counter = 0
         self.tau = tau
@@ -222,7 +225,7 @@ class NetworkActor(Actor):
 
     def reparam_update(self, obs, loss_fn, rng_generator, weights=1.0):
         """
-        Update using the reparameterization  trick (Kingma and Welling, 2014).
+        Update using the reparameterization trick (Kingma and Welling, 2014).
         See PolicyNetwork.reparam_update for more details.
         """
 

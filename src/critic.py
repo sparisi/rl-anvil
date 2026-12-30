@@ -229,9 +229,11 @@ class Ensemble(Critic):
                 member on the batch, with its own networks. If False, it
                 trains one member chosen at random,
             seed (int): seed from which the seeds of the members are drawn
-                (see `_member_seeds`),
+                (see `_member_seeds`), and seed of the generator that draws a
+                member when a method gets no generator,
         """
 
+        self._rng = self.rng_generator(seed)
         self.update_all = update_all
         self.n_critics = n_critics
         assert (
@@ -267,11 +269,8 @@ class Ensemble(Critic):
         return getattr(critics[0], name)
 
     def __call__(self, *args, rng_generator=None, **kwargs):
-        if rng_generator is None:
-            rng_generator = self.rng_generator()
-
         if self.aggregation == "random":
-            i = rng_generator.integers(self.n_critics)
+            i = (rng_generator or self._rng).integers(self.n_critics)
             return self.critics[i](*args, **kwargs)
 
         if self.aggregation == "episodic":
@@ -309,8 +308,6 @@ class Ensemble(Critic):
         over the batch.
         """
 
-        if rng_generator is None:
-            rng_generator = self.rng_generator()
         self.n_updates += 1
 
         # Each member is updated with its own target network.
@@ -321,7 +318,7 @@ class Ensemble(Critic):
             member_stats = [c.update(obs, *args, **kwargs) for c in self.critics]
             stats = {k: np.mean([s[k] for s in member_stats], axis=0) for k in member_stats[0]}
         else:
-            i = rng_generator.integers(self.n_critics)
+            i = (rng_generator or self._rng).integers(self.n_critics)
             stats = self.critics[i].update(obs, *args, **kwargs)
 
         values = np.stack([c(obs, kwargs.get("act")) for c in self.critics], axis=0)
@@ -336,17 +333,15 @@ class Ensemble(Critic):
             c.post_step(*args, **kwargs)
 
     def reset_episode(self, obs, rng_generator=None):
-        """Under the episodic aggregation, draw from `rng_generator` (a new
-        unseeded one when None) the member that answers for the episode: one
-        int when `obs` is the reset observation of one environment, one per
-        environment when it stacks several along its leading axis. Other
+        """Under the episodic aggregation, draw from `rng_generator` (the
+        generator of the ensemble when None) the member that answers for the
+        episode: one int when `obs` is the reset observation of one environment,
+        one per environment when it stacks several along its leading axis. Other
         aggregations draw nothing."""
 
         if self.aggregation == "episodic":
-            if rng_generator is None:
-                rng_generator = self.rng_generator()
             n_envs = np.shape(obs)[0] if np.ndim(obs) > len(self.obs_shape) else None
-            self.episode_critic_idx = rng_generator.integers(self.n_critics, size=n_envs)
+            self.episode_critic_idx = (rng_generator or self._rng).integers(self.n_critics, size=n_envs)
 
     def _member_seeds(self, seed):
         """
@@ -359,6 +354,7 @@ class Ensemble(Critic):
         return [int(s) for s in np.random.SeedSequence(seed).generate_state(self.n_critics)]
 
     def reset(self, seed=None):
+        self._rng = self.rng_generator(seed)
         for c, member_seed in zip(self.critics, self._member_seeds(seed)):
             c.reset(seed=member_seed)
 

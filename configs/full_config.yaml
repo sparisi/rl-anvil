@@ -54,17 +54,40 @@ experiment:
 
 agent:
   algorithm:
-    id:  # DQN
-    # ------- DQN -------
+    id:  # Algorithm
+    # ------- all algorithms -------
+    update_critic:  # double_dqn_critic (DQN), vtrace_critic (needs a V-critic), or retrace_critic (needs a Q-critic)
+    update_actor:  # clip_actor (PPO), expected_actor (SAC with discrete actions), reparam_actor (SAC with continuous actions), or null (no actor to train)
     gamma: 0.99  # discount factor
-    lmbda: 0.95  # trace factor (Watkins TD(λ))
+    lmbda: 0.95  # trace factor of the critic targets
     clip_reward:  # if True, reward = np.clip(reward, -1, 1)
     normalize_observation:  # if True, obs = (obs - running_mean) / max(running_std, 1)
     batch_size:  # samples per mini-batch
     sequence_length:  # number of consecutive steps per sample (for n-step / TD(λ) updates)
+    # ------- every actor update -------
+    critic_warm_up:  # number of critic updates before the actor updates start
+    alpha:  # entropy coefficient (0 → no entropy bonus)
+    target_entropy:  # if not null, alpha is adapted to reach this entropy (normalized to [0, 1] with discrete actions, per action dimension with continuous ones); needs alpha > 0
+    alpha_lrate:  # step size of the adaptation of alpha
+    normalize_advantages:  # if True, the advantages of the actor update are normalized
+    # ------- clip_actor and expected_actor -------
+    ratio_clip:  # if True, the PPO clip is applied to the ratios between the actor and its target network
+    clip_eps:  # threshold of the PPO clip
+    dual_clip:  # upper bound of the ratios of actions with negative advantage, or null
+    # ------- clip_actor -------
+    adv_lmbda:  # trace factor of the advantages (null → no advantages)
+    # ------- importance sampling -------
+    rho_max:  # truncation of the importance ratios, used by vtrace_critic and clip_actor
+    c_max:  # truncation of the importance ratios of the traces, used by vtrace_critic and retrace_critic
 
   critic:
-    id:  # QNetwork
+    id:  # QNetwork, VNetwork, Ensemble, or PessimisticEnsemble
+    # ------- Ensemble and PessimisticEnsemble -------
+    n_critics:  # number of members
+    critics_id:  # class of the members, QNetwork or VNetwork
+    aggregation:  # min, max, mean, ucb, random, or episodic, used by Ensemble
+    kappa:  # weight of the standard deviation of the members with ucb, used by Ensemble
+    update_all:  # if True, every update trains all the members, otherwise one chosen at random, used by Ensemble
     # ------- NetworkCritic (all critics) -------
     lr:  # learning rate scheduler
       id: LinearDecay  # Constant (takes 'value' instead of the keys below), LinearDecay, or ExponentialDecay
@@ -76,8 +99,9 @@ agent:
       constant_end_steps: ${experiment.cool_down}
     target_copy_frequency: 1  # after how many updates the target network is updated (hard or soft copy)
     tau: 0.001  # copy coefficient (1 = hard, <1 soft aka Polyak)
-    approximator:  # Q-network
-      id:  # RegressionNetwork (single-Q)
+    approximator:  # network of the critic
+      id:  # RegressionNetwork, DuelingRegressionNetwork
+      encoder:  # observation encoder, a class of src/approximator.py and its arguments, or null
       optimizer_id:  # torch.optim class name, e.g., SGD, Adam, AdamW
       normalization:  # LayerNorm, RMSNorm, or null (None)
       nonlinearity:  # ReLU, LeakyReLU, Tanh, SiLU, ...
@@ -93,6 +117,8 @@ agent:
 
   actor:
     id:  # Actor, NetworkActor
+    target_copy_frequency: 1  # after how many updates the target network is updated (hard or soft copy), used by NetworkActor
+    tau: 0.001  # copy coefficient (1 = hard, <1 soft aka Polyak), used by NetworkActor
     distribution:
       id:  # class of src/distributions.py: EpsGreedy, Softmax, Resmax, Gaussian
       eps:  # parameter of the distribution, a schedule under the name of its constructor argument
@@ -104,6 +130,12 @@ agent:
         constant_init_steps: ${experiment.warm_up}
         constant_end_steps: ${experiment.cool_down}
       tanh_action:  # if True, the actions are mapped into the finite bounds of the action space with tanh, used by Gaussian
+      n_expectation:  # number of actions drawn per state to estimate expectations over the policy, used by Gaussian
+    pi:  # network of the actor, used by NetworkActor
+      id:  # PolicyNetwork
+      loss:
+        id:  # nll_loss, or with discrete actions also logit_loss, log_sigmoid_loss, sigmoid_loss, bce_loss
+      # The other keys are those of agent.critic.approximator
 
 wandb:  # W&B init arguments (forwarded to wandb.init(**cfg.wandb))
   mode:  # online, offline, disabled

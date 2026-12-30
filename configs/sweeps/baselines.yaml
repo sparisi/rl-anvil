@@ -5,7 +5,10 @@ global_sweep:
   agent.critic.approximator.dropout_p:
     - 0.0
   agent.algorithm.gamma:
-    - 0.999
+    - 0.99
+  # agent.algorithm.normalize_observation:
+  #   - False
+  #   - True
 
 config_sweep:
   - environment:
@@ -26,10 +29,17 @@ config_sweep:
       - sac_resmax
     agent.actor.pi.dropout_p:
       - 0.0
+    agent.algorithm.normalize_advantages:
+      - False
+      - True
     agent.algorithm.target_entropy:
+      - null
       - 0.2
       - 0.4
       - 0.6
+    agent.algorithm.ratio_clip:
+      - False
+      - True
 
   - environment:
       - gymnasium/lunar_lander_continuous
@@ -37,9 +47,35 @@ config_sweep:
       - mujoco/half_cheetah
     algorithm:
       - ppo_gaussian
+    agent.actor.distribution.tanh_action:
+      - False
+      - True
+    agent.actor.pi.dropout_p:
+      - 0.0
+    agent.algorithm.normalize_advantages:
+      - False
+      - True
+    agent.algorithm.target_entropy:
+      - null
+      - -1.0
+    agent.algorithm.ratio_clip:
+      - False
+      - True
+
+  - environment:
+      - gymnasium/lunar_lander_continuous
+      - mujoco/reacher
+      - mujoco/half_cheetah
+    algorithm:
       - sac_gaussian
     agent.actor.distribution.tanh_action:
       - False
       - True
     agent.actor.pi.dropout_p:
       - 0.0
+    agent.algorithm.normalize_advantages:
+      - False
+      - True
+    agent.algorithm.target_entropy:
+      - null
+      - -1.0

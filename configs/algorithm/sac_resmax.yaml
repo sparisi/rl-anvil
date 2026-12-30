@@ -8,9 +8,14 @@ agent:
   algorithm:
     update_critic: retrace_critic
     update_actor: expected_actor
+    clip_eps: 0.2
+    dual_clip: 3.0
+    ratio_clip: False
+    normalize_advantages: False
     critic_warm_up: 1000
     alpha: 0.2
-    normalize_advantages: False
+    target_entropy: null
+    alpha_lrate: 0.001
   actor:
     id: NetworkActor
     distribution:

@@ -424,7 +424,12 @@ class QNetwork(NetworkCritic):
     updates must pass the actions.
     """
 
-    def __init__(self, obs_space: gymnasium.spaces.Box, act_space: gymnasium.spaces.Space, **kwargs):
+    def __init__(
+        self,
+        obs_space: gymnasium.spaces.Box,
+        act_space: gymnasium.spaces.Space,
+        **kwargs,
+    ):
         self.continuous = isinstance(act_space, gymnasium.spaces.Box)
         if self.continuous:
             if len(obs_space.shape) != 1:

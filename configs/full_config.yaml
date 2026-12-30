@@ -94,7 +94,7 @@ agent:
   actor:
     id:  # Actor, NetworkActor
     distribution:
-      id:  # class of src/distributions.py: EpsGreedy, Softmax, Resmax, Gaussian, TanhGaussian
+      id:  # class of src/distributions.py: EpsGreedy, Softmax, Resmax, Gaussian
       eps:  # parameter of the distribution, a schedule under the name of its constructor argument
         id: LinearDecay
         init_value: 1.0
@@ -103,6 +103,7 @@ agent:
         steps: ${experiment.training_steps}
         constant_init_steps: ${experiment.warm_up}
         constant_end_steps: ${experiment.cool_down}
+      tanh_action:  # if True, the actions are mapped into the finite bounds of the action space with tanh, used by Gaussian
 
 wandb:  # W&B init arguments (forwarded to wandb.init(**cfg.wandb))
   mode:  # online, offline, disabled

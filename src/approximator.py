@@ -844,7 +844,7 @@ class PolicyNetwork(DeepNetwork):
         self.train()
         outputs = self(state, with_gradient=True)
         act = self._distribution.rsample(outputs, eps)
-        log_p = self._distribution.log_prob(outputs, act, with_gradient=True)
+        log_p = self._distribution.log_prob(outputs, act, with_gradient=True, eps=eps)
         weights = torch.asarray(weights, device=self.device, dtype=log_p.dtype).expand_as(log_p)
         loss = weights * loss_fn(act, log_p)
         gradient_norm = self._step(loss.mean())

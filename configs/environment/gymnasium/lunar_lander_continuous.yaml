@@ -3,8 +3,6 @@
 environment:
   id: LunarLander-v3
   continuous: True
-  wrappers:
-    - id: src.wrappers.gym_wrappers.TanhSquashAction
 
 experiment:
   warm_up: 10_000

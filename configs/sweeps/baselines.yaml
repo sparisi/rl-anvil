@@ -38,8 +38,8 @@ config_sweep:
     algorithm:
       - ppo_gaussian
       - sac_gaussian
-    agent.actor.distribution.id:
-      - Gaussian
-      - TanhGaussian
+    agent.actor.distribution.tanh_action:
+      - False
+      - True
     agent.actor.pi.dropout_p:
       - 0.0

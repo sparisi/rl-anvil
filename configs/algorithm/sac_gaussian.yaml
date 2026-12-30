@@ -16,8 +16,9 @@ agent:
   actor:
     id: NetworkActor
     distribution:
-      id: TanhGaussian
+      id: Gaussian
       n_expectation: 1
+      tanh_action: True
     pi:
       id: PolicyNetwork
       optimizer_id: AdamW

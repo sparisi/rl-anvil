@@ -37,7 +37,10 @@ class Actor:
 
         self._critic = critic
         self._train = True
-        self._distribution = getattr(src.distributions, distribution.id)(**distribution)
+        self._distribution = getattr(src.distributions, distribution.id)(
+            **distribution,
+            act_space=critic.act_space,
+        )
         # The constant by which the entropy of the distribution
         # divides -E_π[log π(a|s)] for the action space of the critic.
         self.entropy_scale = self._distribution.entropy_scale(critic.act_space)

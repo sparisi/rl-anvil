@@ -85,10 +85,11 @@ class RandomActionWrapper(gymnasium.ActionWrapper):
 
 class TanhSquashAction(gymnasium.ActionWrapper):
     """
-    Map an action u to low + (tanh(u) + 1) · (high - low) / 2, where [low, high]
-    are the bounds of the Box action space of the environment, which must be
-    finite. The action space of the wrapper is the unbounded Box of the same
-    shape and dtype.
+    Map an action u to low + (tanh(u) + 1) · (high - low) / 2 in the dimensions
+    where the bounds low and high of the Box action space of the environment
+    are both finite, and leave it unchanged in the other dimensions. The action
+    space of the wrapper is unbounded in the mapped dimensions and that of the
+    environment in the others.
     """
 
     def __init__(self, env):
@@ -96,15 +97,18 @@ class TanhSquashAction(gymnasium.ActionWrapper):
         space = env.action_space
         if not isinstance(space, gymnasium.spaces.Box):
             raise ValueError(f"TanhSquashAction needs a Box action space, got {type(space).__name__}.")
-        if not (np.isfinite(space.low).all() and np.isfinite(space.high).all()):
-            raise ValueError(f"TanhSquashAction needs finite action bounds, got low={space.low} and high={space.high}.")
-        self.low = np.asarray(space.low, dtype=np.float64)
-        self.high = np.asarray(space.high, dtype=np.float64)
-        self.action_space = gymnasium.spaces.Box(-np.inf, np.inf, shape=space.shape, dtype=space.dtype)
+        self.bounded = np.isfinite(space.low) & np.isfinite(space.high)
+        self.low = np.asarray(space.low, dtype=np.float64)[self.bounded]
+        self.high = np.asarray(space.high, dtype=np.float64)[self.bounded]
+        low, high = space.low.copy(), space.high.copy()
+        low[self.bounded], high[self.bounded] = -np.inf, np.inf
+        self.action_space = gymnasium.spaces.Box(low, high, dtype=space.dtype)
 
     def action(self, action):
-        squashed = np.tanh(np.asarray(action, dtype=np.float64))
-        return (self.low + (squashed + 1.0) * 0.5 * (self.high - self.low)).astype(self.env.action_space.dtype)
+        action = np.array(action, dtype=np.float64)
+        squashed = np.tanh(action[self.bounded])
+        action[self.bounded] = self.low + (squashed + 1.0) * 0.5 * (self.high - self.low)
+        return action.astype(self.env.action_space.dtype)
 
 
 def wrapper_class(name):

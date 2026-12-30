@@ -8,38 +8,38 @@ per_env_plot:
 configs:
   ppo_gaussian:
     - algorithm: ppo_gaussian
-      agent.actor.distribution.id: Gaussian
+      agent.actor.distribution.tanh_action: False
       agent.critic.approximator.loss.id: huber_loss
       plot.label: "PPO Gaussian (Huber)"
     - algorithm: ppo_gaussian
-      agent.actor.distribution.id: Gaussian
+      agent.actor.distribution.tanh_action: False
       agent.critic.approximator.loss.id: mse_loss
       plot.label: "PPO Gaussian (MSE)"
   ppo_tanh_gaussian:
     - algorithm: ppo_gaussian
-      agent.actor.distribution.id: TanhGaussian
+      agent.actor.distribution.tanh_action: True
       agent.critic.approximator.loss.id: huber_loss
       plot.label: "PPO TanhGaussian (Huber)"
     - algorithm: ppo_gaussian
-      agent.actor.distribution.id: TanhGaussian
+      agent.actor.distribution.tanh_action: True
       agent.critic.approximator.loss.id: mse_loss
       plot.label: "PPO TanhGaussian (MSE)"
   sac_gaussian:
     - algorithm: sac_gaussian
-      agent.actor.distribution.id: Gaussian
+      agent.actor.distribution.tanh_action: False
       agent.critic.approximator.loss.id: huber_loss
       plot.label: "SAC Gaussian (Huber)"
     - algorithm: sac_gaussian
-      agent.actor.distribution.id: Gaussian
+      agent.actor.distribution.tanh_action: False
       agent.critic.approximator.loss.id: mse_loss
       plot.label: "SAC Gaussian (MSE)"
   sac_tanh_gaussian:
     - algorithm: sac_gaussian
-      agent.actor.distribution.id: TanhGaussian
+      agent.actor.distribution.tanh_action: True
       agent.critic.approximator.loss.id: huber_loss
       plot.label: "SAC TanhGaussian (Huber)"
     - algorithm: sac_gaussian
-      agent.actor.distribution.id: TanhGaussian
+      agent.actor.distribution.tanh_action: True
       agent.critic.approximator.loss.id: mse_loss
       plot.label: "SAC TanhGaussian (MSE)"
 

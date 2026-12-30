@@ -262,13 +262,32 @@ class Gaussian(Distribution):
     """
     Diagonal Gaussian distribution over continuous actions, whose mean μ is the
     first half of x and whose log-standard deviation log σ is the second half,
-    clamped to [LOG_STD_MIN, LOG_STD_MAX]:
+    clamped to [LOG_STD_MIN, LOG_STD_MAX]. Its samples are
 
-        π(a) = N(a; μ, diag(σ²))
+        u = μ + σ · ε,   u ∼ N(μ, diag(σ²))
+
+    Without `tanh_action`, the actions are the samples. With `tanh_action`,
+    the action of a sample is
+
+        a = low + (tanh(u) + 1) · (high - low) / 2
+
+    in the dimensions where the bounds low and high of the action space are
+    both finite, and the sample itself in the other dimensions. The
+    log-probabilities are then the log-densities of the actions, up to the
+    constant of the affine map to the bounds:
+
+        log π(a) = log N(u; μ, diag(σ²)) - Σ_i log(1 - tanh²(u_i))
+
+    with the sum over the dimensions mapped to the bounds. `log_prob` computes
+    the sample u of an action from the noise ε that the action was drawn with,
+    if given, and otherwise recovers it from the action by inverting the map,
+    with tanh(u) clipped to ±(1 - δ) for the float32 machine epsilon δ, so
+    that an action at a bound has a finite sample.
 
     Log-probabilities are log-densities, and the entropy is the differential
     entropy (not normalized), estimated with `expectation`.
-    `rsample` returns a = μ + σ · ε for the noise ε, differentiable in x.
+    `rsample` returns the action of u = μ + σ · ε for the noise ε,
+    differentiable in x.
     Expectations E_π[fn(a, log π(a))] are estimated by the mean of fn over
     `n_expectation` actions a drawn from π per state, with fn called once on
     actions with a leading dimension of size `n_expectation`. The action space
@@ -278,14 +297,33 @@ class Gaussian(Distribution):
     LOG_STD_MIN = -5.0
     LOG_STD_MAX = 2.0
 
-    def __init__(self, n_expectation: int = 1, **kwargs):
+    def __init__(
+        self,
+        n_expectation: int = 1,
+        *,
+        tanh_action: bool,
+        act_space: gymnasium.spaces.Box,
+        **kwargs,
+    ):
         """
         Args:
             n_expectation (int): number of actions drawn per state to estimate
                 expectations,
+            tanh_action (bool): if True, the actions are the samples mapped
+                into the bounds of the action space with tanh (see the class),
+            act_space (gymnasium.spaces.Box): action space, whose bounds are
+                read with `tanh_action`,
         """
 
+        if not isinstance(act_space, gymnasium.spaces.Box):
+            raise ValueError(f"{type(self).__name__} needs a Box action space, got {type(act_space).__name__}.")
         self.n_expectation = n_expectation
+        self.tanh_action = tanh_action
+        if tanh_action:
+            bounded = np.isfinite(act_space.low) & np.isfinite(act_space.high)
+            self._bounded = torch.as_tensor(bounded)
+            self._low = torch.as_tensor(act_space.low[bounded])
+            self._high = torch.as_tensor(act_space.high[bounded])
 
     def n_outputs(self, act_space):
         if not isinstance(act_space, gymnasium.spaces.Box):
@@ -301,32 +339,85 @@ class Gaussian(Distribution):
         mean, _ = self._mean_log_std(x)
         eps = rng_generator.standard_normal((self.n_expectation, *mean.shape))
         act = self.rsample(x, eps).numpy()
-        return fn(act, self.log_prob(x, act)).mean(0)
+        return fn(act, self.log_prob(x, act, eps=eps)).mean(0)
 
     def _mean_log_std(self, x):
         x = torch.as_tensor(x)
         d = x.shape[-1] // 2
         return x[..., :d], x[..., d:].clamp(self.LOG_STD_MIN, self.LOG_STD_MAX)
 
-    def log_prob(self, x, act=None, with_gradient=False):
-        if act is None:
-            raise ValueError("Continuous actions have no log-probabilities of all actions.")
-        mean, log_std = self._mean_log_std(x)
-        act = torch.as_tensor(act, dtype=mean.dtype, device=mean.device)
-        log_p = (-0.5 * ((act - mean) / log_std.exp()) ** 2 - log_std - 0.5 * np.log(2.0 * np.pi)).sum(-1)
-        return log_p if with_gradient else log_p.numpy()
+    def _gaussian_sample(self, x, eps):
+        """
+        Return the samples u = μ + σ · ε for the noise `eps`, differentiable
+        in x.
+        """
 
-    def rsample(self, x, eps):
         mean, log_std = self._mean_log_std(x)
         eps = torch.as_tensor(eps, dtype=mean.dtype, device=mean.device)
         return mean + log_std.exp() * eps
+
+    def _squash(self, u):
+        """
+        Return the actions of the samples `u` (see the class), as a tensor.
+        """
+
+        if not self.tanh_action:
+            return u
+        low, high = self._low.to(u), self._high.to(u)
+        act = u.clone()
+        squashed = torch.tanh(u[..., self._bounded])
+        act[..., self._bounded] = low + (squashed + 1.0) * 0.5 * (high - low)
+        return act
+
+    def _unsquash(self, act):
+        """
+        Return the samples of the actions `act`, the inverse of `_squash` with
+        the clipping that the class describes. With `tanh_action`, the samples
+        are a float64 tensor.
+        """
+
+        if not self.tanh_action:
+            return act
+        act = torch.as_tensor(act, dtype=torch.float64)
+        low, high = self._low.to(act), self._high.to(act)
+        u = act.clone()
+        tanh_u = 2.0 * (act[..., self._bounded] - low) / (high - low) - 1.0
+        delta = float(np.finfo(np.float32).eps)
+        u[..., self._bounded] = torch.atanh(tanh_u.clamp(-1.0 + delta, 1.0 - delta))
+        return u
+
+    def log_prob(self, x, act=None, with_gradient=False, eps=None):
+        """
+        Return the log-probabilities of the actions `act`, as np.arrays, or as
+        tensors differentiable in x if `with_gradient`. `eps` is the noise that
+        the actions were drawn with, if known (see the class).
+        """
+
+        if act is None:
+            raise ValueError("Continuous actions have no log-probabilities of all actions.")
+        mean, log_std = self._mean_log_std(x)
+        if self.tanh_action and eps is not None:
+            u = self._gaussian_sample(x, eps)
+        else:
+            u = self._unsquash(act)
+        u = torch.as_tensor(u, dtype=mean.dtype, device=mean.device)
+        log_p = -0.5 * ((u - mean) / log_std.exp()) ** 2 - log_std - 0.5 * np.log(2.0 * np.pi)
+        log_p = log_p.sum(-1)
+        if self.tanh_action:
+            v = u[..., self._bounded]
+            # log(1 - tanh(v)²) = 2 (log 2 - v - softplus(-2 v))
+            log_p = log_p - (2.0 * (np.log(2.0) - v - nn.functional.softplus(-2.0 * v))).sum(-1)
+        return log_p if with_gradient else log_p.numpy()
+
+    def rsample(self, x, eps):
+        return self._squash(self._gaussian_sample(x, eps))
 
     def sample(self, x, rng_generator):
         mean, _ = self._mean_log_std(x)
         return self.rsample(x, rng_generator.standard_normal(mean.shape)).numpy()
 
     def mode(self, x, rng_generator):
-        return self._mean_log_std(x)[0].numpy()
+        return self._squash(self._mean_log_std(x)[0]).numpy()
 
     def stats(self, x):
         """
@@ -339,25 +430,3 @@ class Gaussian(Distribution):
             "log_std_mean": log_std.mean().item(),
             "max_abs_mean": mean.abs().max().item(),
         }
-
-
-class TanhGaussian(Gaussian):
-    """
-    Gaussian whose log-probabilities are the log-densities of tanh(u), for the
-    Gaussian sample u:
-
-        log π(u) = log N(u; μ, diag(σ²)) - Σ_i log(1 - tanh²(u_i))
-
-    The actions are the samples u, which the environment squashes into its
-    action space (see TanhSquashAction), so the log-probabilities are those of
-    the executed actions, up to the constant of the affine map to the bounds
-    of the action space. The entropy is that of the squashed actions.
-    """
-
-    def log_prob(self, x, act=None, with_gradient=False):
-        log_p = Gaussian.log_prob(self, x, act, with_gradient=True)
-        act = torch.as_tensor(act, dtype=log_p.dtype, device=log_p.device)
-        # log(1 - tanh(u)²) = 2 (log 2 - u - softplus(-2 u))
-        log_jac = (2.0 * (np.log(2.0) - act - nn.functional.softplus(-2.0 * act))).sum(-1)
-        log_p = log_p - log_jac
-        return log_p if with_gradient else log_p.numpy()

@@ -601,6 +601,13 @@ class DeepNetwork(FunctionApproximator, nn.Module):
         )
 
     def _step(self, loss):
+        """
+        Take one step of the optimizer on `loss` and return the gradient norm.
+        Raise a FloatingPointError if the loss is not finite.
+        """
+
+        if not torch.isfinite(loss):
+            raise FloatingPointError(f"The loss of {type(self).__name__} is {loss.item()}.")
         self._optimizer.zero_grad(set_to_none=True)
         loss.backward()
         if self._max_grad_norm is None:

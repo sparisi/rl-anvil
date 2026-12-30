@@ -753,7 +753,9 @@ class Algorithm:
         The proximal policy is the target network of the actor; with a Polyak
         coefficient below 1 it is an exponential moving average of the weights of
         the actor (PPO-EWMA). The truncation at ρ‾ follows V-trace (Espeholt et
-        al., 2018).
+        al., 2018). Without `ratio_clip`, the proximal policy is π itself: every
+        ratio r is 1, and the step follows the V-trace policy gradient, with the
+        advantages weighted by min(ρ‾, π / μ).
 
         The advantages are first passed through `normalize_adv`, and the clip,
         the samples and the statistics use its output.
@@ -773,9 +775,11 @@ class Algorithm:
         adv = self.normalize_adv(adv)
 
         # Log-ratio log(π / π_prox) of the executed actions, with the target
-        # network of the actor as the proximal policy (Hilton et al., 2022).
-        # The clip compares log-ratios.
-        log_pi_prox_act = self.actor.log_prob(obs, act, target=True)
+        # network of the actor as the proximal policy (Hilton et al., 2022), or
+        # π itself without the clip. The clip compares log-ratios.
+        log_pi_prox_act = log_pi_act
+        if self.ratio_clip:
+            log_pi_prox_act = self.actor.log_prob(obs, act, target=True)
         log_ratio = log_pi_act - log_pi_prox_act
         clipped = np.zeros_like(adv, dtype=bool)
         if self.ratio_clip:

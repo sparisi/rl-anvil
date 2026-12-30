@@ -15,7 +15,7 @@ agent:
     rho_max: 1.0
     c_max: 1.0
     critic_warm_up: 1000
-    alpha: 0.0
+    alpha: 0.2
     target_entropy: null
     alpha_lrate: 0.001
     adv_lmbda: 0.8

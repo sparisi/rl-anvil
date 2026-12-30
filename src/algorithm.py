@@ -222,11 +222,12 @@ class Algorithm:
     log-probabilities, computed by the distribution of the actor with the
     generator of the actions it draws; `entropy(obs, rng_generator)` and
     `entropy_scale`; and `stats(obs)`. The entropy terms are
-    α · log π(a|s) / `entropy_scale`. double_dqn_critic, expected_actor and the
-    entropy samples of vtrace_critic with `alpha` > 0 read the values or
-    log-probabilities of all actions, which only distributions over discrete
-    actions have. reparam_actor needs retrace_critic and a
-    distribution with reparameterized sampling (see NetworkActor.reparam_update).
+    α · log π(a|s) / `entropy_scale`. double_dqn_critic and expected_actor read
+    the values or log-probabilities of all actions, which only distributions
+    over discrete actions have. reparam_actor needs retrace_critic.
+    reparam_actor, and vtrace_critic with `alpha` > 0 and continuous actions,
+    need a distribution with reparameterized sampling (see
+    NetworkActor.reparam_update and NetworkActor.update).
 
     `normalize_advantages` is read by the algorithms with clip_actor or
     expected_actor.
@@ -368,20 +369,24 @@ class Algorithm:
         The entropy bonus is α times the entropy of the actor (see
         `actor.entropy`), whose term is -α · log π / `actor.entropy_scale`. The
         Retrace advantages and the advantages of `expected_actor` contain this
-        term. With the V-trace critic and `alpha` > 0, the samples also include
-        its gradient: one sample per action with ratio π(a|s), advantage
+        term. With the V-trace critic and `alpha` > 0, the step on the actor also
+        includes its gradient. With discrete actions, it comes from more
+        samples: one sample per action with ratio π(a|s), advantage
         -α · (log π(a|s) - Σ_a π(a|s) · log π(a|s)) / `actor.entropy_scale`, and
         the prioritized-replay weight of its state. The weights of the samples
         of the update method are scaled by the ratio of the total number of
         samples to their number, and the weights of the entropy samples by the
         ratio of the total number of samples to the number of states, so that
         the mean loss sums the policy gradient and the entropy gradient of each
-        state. With `target_entropy`, an entropy per action dimension, α then
-        takes one step of dual gradient descent on log α toward
-        `target_entropy` times the number of action dimensions (the product of
-        the shape of the action space), with the mean entropy of the actor
-        after its step over the states of the batch, logged as `entropy_post`,
-        and step size `alpha_lrate`, and is capped at ALPHA_MAX.
+        state. With continuous actions, the loss of every state has the term
+        α · log π(a|s) times the prioritized-replay weight of the state, with a
+        drawn from π by reparameterization, as in `reparam_actor` (see
+        NetworkActor.update). With `target_entropy`, an entropy per action
+        dimension, α then takes one step of dual gradient descent on log α
+        toward `target_entropy` times the number of action dimensions (the
+        product of the shape of the action space), with the mean entropy of the
+        actor after its step over the states of the batch, logged as
+        `entropy_post`, and step size `alpha_lrate`, and is capped at ALPHA_MAX.
         """
 
         if rng_generator is None:
@@ -402,25 +407,40 @@ class Algorithm:
                 stats |= actor_stats
             else:
                 obs, act, ratio, adv, weights = samples
+                state_weights = np.broadcast_to(
+                    batch.get("weights", 1.0),
+                    batch["rwd"].shape,
+                ).reshape(n)
+                loss_fn = None
                 if self.alpha > 0.0 and self._update_critic == self.vtrace_critic:
-                    states = batch["obs"].reshape(n, *batch["obs"].shape[2:])
-                    log_probs = self.actor.log_prob(states, None)
-                    prob = np.exp(log_probs)
-                    n_actions = log_probs.shape[-1]
-                    state_entropy = -(prob * log_probs).sum(-1, keepdims=True)
-                    ent_adv = -self.alpha / self.actor.entropy_scale * (log_probs + state_entropy)
-                    state_weights = np.broadcast_to(
-                        batch.get("weights", 1.0),
-                        batch["rwd"].shape,
-                    ).reshape(n)
-                    total = len(act) + n * n_actions
-                    ent_weights = np.repeat(state_weights, n_actions) * total / n
-                    obs = np.concatenate([obs, np.repeat(states, n_actions, axis=0)])
-                    ratio = np.concatenate([ratio, prob.reshape(-1)])
-                    adv = np.concatenate([adv, ent_adv.reshape(-1)])
-                    weights = np.concatenate([weights * total / len(act), ent_weights])
-                    act = np.concatenate([act, np.tile(np.arange(n_actions), n)])
-                stats |= actor_stats | self.actor.update(obs, act, ratio, adv, weights)
+                    if self.critic.n_actions is None:
+                        # Continuous actions: the samples are one per state of the batch.
+                        def loss_fn(act, log_p):
+                            return self.alpha * log_p
+                    else:
+                        states = batch["obs"].reshape(n, *batch["obs"].shape[2:])
+                        log_probs = self.actor.log_prob(states, None)
+                        prob = np.exp(log_probs)
+                        n_actions = log_probs.shape[-1]
+                        state_entropy = -(prob * log_probs).sum(-1, keepdims=True)
+                        ent_adv = -self.alpha / self.actor.entropy_scale * (log_probs + state_entropy)
+                        total = len(act) + n * n_actions
+                        ent_weights = np.repeat(state_weights, n_actions) * total / n
+                        obs = np.concatenate([obs, np.repeat(states, n_actions, axis=0)])
+                        ratio = np.concatenate([ratio, prob.reshape(-1)])
+                        adv = np.concatenate([adv, ent_adv.reshape(-1)])
+                        weights = np.concatenate([weights * total / len(act), ent_weights])
+                        act = np.concatenate([act, np.tile(np.arange(n_actions), n)])
+                stats |= actor_stats | self.actor.update(
+                    obs,
+                    act,
+                    ratio,
+                    adv,
+                    weights,
+                    loss_fn=loss_fn,
+                    loss_fn_weights=state_weights,
+                    rng_generator=rng_generator,
+                )
             if self.target_entropy is not None:
                 entropy = self.actor.entropy(batch["obs"], rng_generator).mean()
                 target = self.target_entropy * np.prod(self.critic.act_space.shape)

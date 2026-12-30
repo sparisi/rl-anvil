@@ -78,14 +78,15 @@ class Actor:
     def explore(self, obs, rng_generator, **kwargs):
         """
         Draw one action in one state from the policy, and return it with its
-        log-probability and -log π(a|s) / `entropy_scale`, a one-sample
-        estimate of the entropy of the policy (see `entropy`).
+        log-probability and the entropy of the policy in the state (see
+        `entropy`).
         """
 
         x = self._x(obs)
         act = self._distribution.sample(x, rng_generator)
         log_p = self._distribution.log_prob(x, act)
-        return act, log_p, -log_p / self.entropy_scale
+        entropy = -self._distribution.expectation(x, lambda act, log_p: log_p, rng_generator) / self.entropy_scale
+        return act, log_p, entropy
 
     def greedy(self, obs, rng_generator, **kwargs):
         """
@@ -235,19 +236,40 @@ class NetworkActor(Actor):
             "policy_grad_norm": gradient_norm,
         }
 
-    def update(self, obs, act, ratio, advantage, weight=None, **kwargs):
+    def update(
+        self,
+        obs,
+        act,
+        ratio,
+        advantage,
+        weight=None,
+        loss_fn=None,
+        loss_fn_weights=1.0,
+        rng_generator=None,
+        **kwargs,
+    ):
         """
         Take one step on the network and return the mean loss and the gradient
         norm. Every sample is weighted by the product of the importance
-        sampling ratio, the advantage, and the optional weight.
+        sampling ratio, the advantage, and the optional weight. With `loss_fn`,
+        the loss of every sample also has the term `loss_fn` of an action drawn
+        by reparameterization with the noise of `rng_generator`, weighted by
+        `loss_fn_weights`. See PolicyNetwork.update for more details.
         """
 
         weighted_advantage = advantage if weight is None else advantage * weight
         weights = weighted_advantage * ratio
+        eps = None
+        if loss_fn is not None:
+            eps = rng_generator.standard_normal((len(obs), *self._critic.act_space.shape))
+            loss_fn_weights = np.broadcast_to(loss_fn_weights, len(obs)).astype(np.float32)
         loss, gradient_norm, _ = self._pi.update(
             obs,
             target=act,
             weights=weights,
+            loss_fn=loss_fn,
+            loss_fn_weights=loss_fn_weights,
+            eps=eps,
         )
 
         return {

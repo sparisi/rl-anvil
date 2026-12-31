@@ -1,11 +1,13 @@
-"""Draw visitation heatmaps from memory.npz files as one interactive page.
+"""Draw visitation heatmaps from memory.npz files as one interactive page per
+sweep.
 
-Writes <folder>/plots/<sweep>_heatmaps.html, a self-contained Vega-Lite page with
-one tab per environment. The page loads Vega, Vega-Lite and Vega-Embed from a
-CDN, so opening it needs internet access. Environments get separate tabs because
-their maps have different shapes and hold counts on incomparable scales. Only
-the environments the sweep declares are drawn, unless some entry declares none,
-in which case every environment in the data is.
+Writes <folder>/plots/<sweep>_heatmaps.html for every sweep that --sweep names, a
+self-contained Vega-Lite page with one tab per environment. The page loads Vega,
+Vega-Lite and Vega-Embed from a CDN, so opening it needs internet access.
+Environments get separate tabs because their maps have different shapes and hold
+counts on incomparable scales. Only the environments the sweep declares are
+drawn, unless some entry declares none, in which case every environment in the
+data is.
 
 Layout
 
@@ -56,6 +58,14 @@ counted over, and its position.
 
 Options
 
+--sweep takes one or more sweeps and writes a page for each of them. The
+cfg.yaml files are read once, the configurations of every sweep are composed in
+one pool, a configuration that several sweeps declare once, and every memory.npz
+is read once, whatever the number of sweeps that draw its run. Two sweeps with
+the same file name are refused, since their pages would have the same name. A
+sweep that leaves nothing to draw gets a warning and no page, and the other
+sweeps still get theirs.
+
 --include and --exclude narrow the runs whose memories are loaded, which keeps
 the page down to a size a browser can open when a sweep declares many
 hyperparameters.
@@ -68,8 +78,8 @@ Example
 import argparse
 import json
 import math
-import os
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from fractions import Fraction
 from itertools import repeat
 from pathlib import Path
@@ -79,34 +89,34 @@ import pandas as pd
 from tqdm import tqdm
 
 from src.utils.id import flatten_cfg, read_run_cfg
-from src.utils.matching import assign_configs, load_config_group, value_str
+from src.utils.matching import load_config_group, value_str
 from src.utils.misc import make_vprint, pool_workers
 from src.utils.plot import (
-    ALGO,
     ENV,
-    ENV_ID,
     SEED,
+    NothingToDraw,
     SweepLayout,
     add_config_group_args,
-    apply_filters,
-    declared_environments,
+    compose_sweeps,
+    for_each_sweep,
     html_page,
-    hyperparameter_to_label,
-    keep_composed_runs,
-    keep_declared_environments,
-    memory_fractions,
-    swept_keys,
     iter_cells,
     label_of,
+    load_sweeps,
+    log_blocks,
+    memory_fractions,
+    page_target,
+    report_pages,
+    select_runs,
     values_of,
     vega_field_name,
 )
 from src.utils.heatmaps import memory_maps, pooled_range
 from src.utils.slurm import parse_seeds
-from src.utils.sweep import load_sweep
 
 SUBPLOT_SIZE = 1.3  # inches per heatmap, the size a cell is drawn from
 NEEDED_MEM_KEYS = ("obs", "count")
+NO_SEED = -1  # a configuration that has not saved a memory for any seed
 
 # The seed a row carries is the directory name, not cfg.yaml's own
 # experiment.rng_seed, which every seed of a configuration shares. SEED is
@@ -122,10 +132,13 @@ parser.add_argument(
 )
 parser.add_argument(
     "--sweep",
+    nargs="+",
     required=True,
-    help="Sweep file in SWEEP_DIR (name without .yaml, or a path). It decides the "
-         "layout: one block per config_sweep entry, an axis per key it declares, "
-         "and a cell for every configuration it expects, run or not.",
+    metavar="SWEEP",
+    help="Sweep files in SWEEP_DIR (names without .yaml, or paths), one page per "
+         "sweep. A sweep decides the layout of its page: one block per "
+         "config_sweep entry, an axis per key it declares, and a cell for every "
+         "configuration it expects, run or not.",
 )
 add_config_group_args(parser)
 parser.add_argument(
@@ -167,46 +180,84 @@ except ValueError as err:
     parser.error(f"--progression_step {err}")
 
 # Configuration directories whose cfg.yaml is missing or cannot be read or
-# resolved, and runs a cell already holds a map for. All are collected while
-# reading and reported once: a cell draws one map, so a second run of the same
-# seed and dropdown values would be painted over the first with nothing on the
-# page to say so.
+# resolved, collected while the runs are read and reported once.
 missing_cfg = []
 bad_cfg = []
-duplicate_runs = []
 
 vprint = make_vprint(args.verbose)
 
 
-def runs_of(cell):
+@dataclass
+class Dropdowns:
+    """The `global_sweep` keys a page has a dropdown for, and the names it gives
+    every hyperparameter.
+
+    `labels` names the hyperparameters (see sweep_labels). `keys` are the
+    `global_sweep` keys with more than one value that the data records, `fields`
+    the name each of them has on the rows (see vega_field_name), `options` the
+    values each takes as value_str renders them, in the order its dropdown lists
+    them, and `combos` every combination of those values, as {field: value}, the
+    first key outermost."""
+
+    labels: dict
+    keys: list
+    fields: dict
+    options: dict
+    combos: list
+
+
+def dropdowns_of(df, global_sweep, labels):
+    """Return the Dropdowns of a page drawing the runs of `df` under
+    `global_sweep`, naming the hyperparameters by `labels`.
+
+    A key the data does not record cannot be filtered, so it is left out rather
+    than emptying the page. The environment splits the tabs and the seed has a
+    dropdown of its own, so neither is one of these however the sweep declares
+    them."""
+
+    keys = [
+        k for k, declared in global_sweep.items()
+        if len(declared) > 1
+        and k not in ("environment", "experiment.rng_seed")
+        and ("hyperparameter", k) in df.columns
+    ]
+    fields = {k: vega_field_name(labels, k) for k in keys}
+    options = {
+        k: [value_str(v) for v in values_of(df, ("hyperparameter", k), global_sweep[k])]
+        for k in keys
+    }
+    combos = [{}]
+    for k in keys:
+        combos = [{**c, fields[k]: v} for c in combos for v in options[k]]
+    return Dropdowns(labels, keys, fields, options, combos)
+
+
+def runs_of(cell, dropdowns, duplicates):
     """The runs a cell stands for, as [(run name, seed, {field: value})].
 
     A cell holds one run per (seed, combination of the `global_sweep` keys), since
     those keys are not on the grid, and the dropdowns pick which of them is drawn
     -- one per dropdown, or, on "(all)", every one of them, split across the grid's
     rows. The third element is what the page filters and splits on, keyed by the
-    field names the rows carry.
+    field names the rows carry (see Dropdowns).
 
     One run per (seed, combination): a cell draws one map, so a second run
     passing the same filters would be painted over the first. The later ones are
-    left out and collected in `duplicate_runs`, which is reported rather than
-    silently resolved -- two runs in one cell means a hyperparameter the sweep
-    does not declare is varying under it."""
+    left out and appended to `duplicates` as (run name, name of the run kept),
+    which is reported rather than silently resolved -- two runs in one cell means
+    a hyperparameter the sweep does not declare is varying under it."""
 
     # Each `global_sweep` column rendered by value_str once per cell.
     strs = {
         key: cell[("hyperparameter", key)].map(value_str).to_list()
-        for key in GLOBAL_KEYS
+        for key in dropdowns.keys
     }
     found, seen = [], {}
     for j, (name, seed) in enumerate(zip(cell.index, cell[SEED])):
-        values = {vega_field_name(LABELS, key): strs[key][j] for key in GLOBAL_KEYS}
-        shown_as = (
-            int(seed),
-            tuple(values[vega_field_name(LABELS, k)] for k in GLOBAL_KEYS),
-        )
+        values = {dropdowns.fields[k]: strs[k][j] for k in dropdowns.keys}
+        shown_as = (int(seed), tuple(values.values()))
         if shown_as in seen:
-            duplicate_runs.append((name, seen[shown_as]))
+            duplicates.append((name, seen[shown_as]))
             continue
         seen[shown_as] = name
         found.append((name, int(seed), values))
@@ -359,9 +410,11 @@ def build_spec(
     shared_default,
     shared_ranges,
     cell_px,
+    dropdowns,
 ):
     """Vega-Lite spec: one heatmap per cell, a slider over the checkpoints and
-    dropdowns over the maps and the seeds.
+    dropdowns over the maps, the seeds and the `global_sweep` keys of
+    `dropdowns` (see Dropdowns).
 
     `datasets` holds the rows of each block under the name `block_<index>`, in
     the grouped form html_page expands.
@@ -441,18 +494,19 @@ def build_spec(
     # One dropdown per `global_sweep` key. A cell holds one map, so "(all)" does not
     # overlay the values the way interactive_curves.py overlays curves: it splits
     # every row of the grid into one row per value, one under the other.
-    for key in GLOBAL_KEYS:
-        field = vega_field_name(LABELS, key)
+    labels, options = dropdowns.labels, dropdowns.options
+    for key in dropdowns.keys:
+        field = dropdowns.fields[key]
         params.append({
             "name": f"p_{field}",
-            "value": GLOBAL_OPTIONS[key][0],
+            "value": options[key][0],
             # Shown as "(all)"; the value stays 'All', which the filters and the
             # page's rebuild compare against.
             "bind": {
                 "input": "select",
-                "options": ["All"] + GLOBAL_OPTIONS[key],
-                "labels": ["(all)"] + GLOBAL_OPTIONS[key],
-                "name": f"{LABELS[key]}: ",
+                "options": ["All"] + options[key],
+                "labels": ["(all)"] + options[key],
+                "name": f"{labels[key]}: ",
             },
         })
         # Unbound: the page sets it from the dropdown above (see _rowx).
@@ -464,7 +518,7 @@ def build_spec(
         ["datum._key === p_key", "datum._seed === p_seed", "datum._i === p_i"]
         + [
             f"(p_{f} === 'All' || datum.{f} === p_{f})"
-            for f in (vega_field_name(LABELS, k) for k in GLOBAL_KEYS)
+            for f in dropdowns.fields.values()
         ]
     )
     # The group a datum lands in on the facet's row channel -- its column channel
@@ -481,9 +535,9 @@ def build_spec(
     #
     # The group is prefixed with its place in the order and sorted as text, and
     # the header strips the prefix off again: the grid's rows in the sweep's
-    # order, and within one the values in the dropdowns' order (GLOBAL_COMBOS's,
-    # first key outermost). A sort by another field would cost an aggregate over
-    # every row.
+    # order, and within one the values in the dropdowns' order (that of
+    # `dropdowns.combos`, first key outermost). A sort by another field would cost
+    # an aggregate over every row.
     #
     # A value the dropdown does not offer -- a run the sweep does not declare --
     # is not in the list, and `indexof` answers -1 for it. Taken as an index that
@@ -494,15 +548,15 @@ def build_spec(
     # Values reach the expression through json.dumps, never repr: a Python repr
     # of a list of strings is valid JavaScript by coincidence, and stops being so
     # the moment a label holds a quote or a backslash.
-    split_label, split_index, stride = "", "", len(GLOBAL_COMBOS)
-    for k in GLOBAL_KEYS:
-        f = vega_field_name(LABELS, k)
-        stride //= len(GLOBAL_OPTIONS[k])
-        prefix = json.dumps(f" {LABELS[k]}=")
+    split_label, split_index, stride = "", "", len(dropdowns.combos)
+    for k in dropdowns.keys:
+        f = dropdowns.fields[k]
+        stride //= len(options[k])
+        prefix = json.dumps(f" {labels[k]}=")
         split_label += f" + (split_{f} ? {prefix} + datum.{f} : '')"
         split_index += (
             f" + (split_{f} ? "
-            f"max(indexof({json.dumps(GLOBAL_OPTIONS[k])}, datum.{f}), 0)"
+            f"max(indexof({json.dumps(options[k])}, datum.{f}), 0)"
             f" * {stride} : 0)"
         )
 
@@ -550,13 +604,13 @@ def build_spec(
     def block_spec(index, block):
         # The sweep's order, not the alphabetical one a nominal field defaults to.
         row_order = [
-            label_of(LABELS, block.row_params, v) or " " for v in block.row_combos
+            label_of(labels, block.row_params, v) or " " for v in block.row_combos
         ]
         col_order = [
-            label_of(LABELS, block.col_params, v) or " " for v in block.col_combos
+            label_of(labels, block.col_params, v) or " " for v in block.col_combos
         ]
         # Width of the order prefix on a row (see _rowx).
-        digits = len(str(len(row_order) * len(GLOBAL_COMBOS)))
+        digits = len(str(len(row_order) * len(dropdowns.combos)))
 
         # Ticking "Shared scale" pins every map to the range of the whole
         # environment; unticking it hands each cell back its own. Both are the
@@ -582,7 +636,7 @@ def build_spec(
                     "calculate":
                         f"pad('' + (max(indexof({json.dumps(row_order)}, "
                         f"datum._row), 0) * "
-                        f"{len(GLOBAL_COMBOS)}{split_index}), {digits}, '0', "
+                        f"{len(dropdowns.combos)}{split_index}), {digits}, '0', "
                         f"'left') + '|' + datum._row{split_label}",
                     "as": "_rowx",
                 },
@@ -692,11 +746,12 @@ def build_spec(
     }
 
 
-# The worker processes of compose_configs and of the memory pool below re-import
-# this module under the spawn start method, and they need only the definitions
-# above.
-if __name__ == "__main__":
-    # --- Read the runs -----------------------------------------------------
+def read_runs():
+    """Read the cfg.yaml of every run under --folder and return (frame, run
+    configs, memory files). The frame holds a row per run, named
+    <config_id>/<rng_seed>, with its flat config and its seed; the two dicts map
+    a run's name to its config and to its memory.npz, which is None for a
+    configuration with no memory saved yet."""
 
     root = Path(args.folder)
     if not root.is_dir():
@@ -719,8 +774,6 @@ if __name__ == "__main__":
             f"No <config_id>/<rng_seed>/memory.npz under {root}"
             + (f" for seed(s) {sorted(keep_seeds)}." if keep_seeds else ".")
         )
-
-    NO_SEED = -1  # a configuration that has not saved a memory for any seed
 
     flat_cfgs, run_cfgs, mem_files, run_seeds = {}, {}, {}, {}
 
@@ -782,58 +835,19 @@ if __name__ == "__main__":
     df.columns = pd.MultiIndex.from_tuples([("hyperparameter", c) for c in df.columns])
     df[SEED] = pd.Series(run_seeds)
     vprint(f"\nRead {len(df)} run(s) from {root}")
+    return df, run_cfgs, mem_files
 
-    global_sweep, sweep = load_sweep(args.sweep)
-    swept = swept_keys(global_sweep, sweep)
 
-    # Without the config YAMLs there is nothing to match against, and every run would
-    # be labeled the same -- one figure holding maps of different shapes on
-    # incomparable scales. The id the run recorded keeps them apart instead.
-    env_configs = load_config_group(args.environments) if args.environments else {}
-    if env_configs:
-        df[ENV] = assign_configs(df, env_configs, swept)
-    elif ENV_ID in df.columns:
-        df[ENV] = df[ENV_ID].map(value_str)
-    else:
-        df[ENV] = "unknown"
-    algo_configs = load_config_group(args.algorithms) if args.algorithms else {}
-    if algo_configs:
-        df[ALGO] = assign_configs(
-            df, algo_configs, swept, overridden_by=(df[ENV], env_configs)
-        )
+def write_page(layout, sweep_name, all_maps):
+    """Write the page of a sweep to <folder>/plots/<sweep_name>_heatmaps.html,
+    drawn from the runs `layout` (a SweepLayout under `curves=False`) lays out
+    and their maps in `all_maps`, and return its path. Raise NothingToDraw when
+    the sweep leaves nothing to draw.
 
-    for pairs, flag, keep in (
-        (args.include, "--include", True),
-        (args.exclude, "--exclude", False),
-    ):
-        try:
-            df, filter_messages = apply_filters(df, pairs, flag, keep)
-        except ValueError as e:
-            parser.error(str(e))
-        for message in filter_messages:
-            vprint(message)
+    `all_maps` is {run name: {fraction: {map key: 2D array}}} (see memory_maps),
+    and it may hold runs of other sweeps."""
 
-    if df.empty:
-        raise SystemExit("--include/--exclude left no runs.")
-
-    # Only the environments the sweep declares, and under them only the runs it
-    # composes.
-    declared_envs = declared_environments(sweep, global_sweep)
-    if declared_envs is None:
-        vprint(
-            "\nAt least one sweep entry declares no environment, so every "
-            "environment in the data is drawn."
-        )
-    df = keep_declared_environments(df, declared_envs, "drawn")
-    df = keep_composed_runs(df, sweep, global_sweep, "drawn", vprint)
-
-    LABELS = hyperparameter_to_label(
-        sorted(
-            {c[1] for c in df.columns if c[0] == "hyperparameter"}
-            | set(global_sweep)
-            | {k for entry in sweep for k in entry}
-        )
-    )
+    df, labels = layout.df, layout.labels
 
     # After the filters, not before: a seed no remaining run has would still be
     # offered by the dropdown, and the page opens on the first seed of the list, so
@@ -841,102 +855,42 @@ if __name__ == "__main__":
     #
     # Plain ints: the seeds reach the Vega-Lite spec through json.dumps, which has no
     # encoder for numpy scalars. NO_SEED is not one of them -- it belongs to no run.
-    SEEDS = sorted({int(s) for s in df[SEED].unique() if int(s) != NO_SEED})
-    if not SEEDS:
-        raise SystemExit("No run with a saved memory is left after the filters.")
-    vprint(f"Seed(s) drawn: {SEEDS}")
+    seeds = sorted({int(s) for s in df[SEED].unique() if int(s) != NO_SEED})
+    if not seeds:
+        raise NothingToDraw("No run with a saved memory is left after the filters.")
+    vprint(f"Seed(s) drawn: {seeds}")
 
     # `global_sweep` keys with more than one value: one dropdown each, and one field
-    # per key on every row for the dropdown to filter on. A key the data does not
-    # record cannot be filtered, so it is left out rather than emptying the page.
-    # The environment splits the tabs and the seed has a dropdown of its own, so
-    # neither is one of these however the sweep declares them.
-    GLOBAL_KEYS = [
-        k for k, declared in global_sweep.items()
-        if len(declared) > 1
-        and k not in ("environment", "experiment.rng_seed")
-        and ("hyperparameter", k) in df.columns
-    ]
-    GLOBAL_OPTIONS = {
-        k: [value_str(v) for v in values_of(df, ("hyperparameter", k), global_sweep[k])]
-        for k in GLOBAL_KEYS
-    }
-    # Every combination of those keys' values, as the fields a row carries: a cell
-    # gets a placeholder for each of them it was run with, so "All" has a row to open
-    # for every value it holds, even one whose run has not finished.
-    GLOBAL_COMBOS = [{}]
-    for k in GLOBAL_KEYS:
-        GLOBAL_COMBOS = [
-            {**c, vega_field_name(LABELS, k): v}
-            for c in GLOBAL_COMBOS for v in GLOBAL_OPTIONS[k]
-        ]
-    if GLOBAL_KEYS:
-        vprint(f"Dropdowns: {[LABELS[k] for k in GLOBAL_KEYS]}")
-
-    # The grid, laid out the way interactive_curves.py lays it out. `curves=False`:
-    # a cell holds one map, so there is nothing to draw several of in one of them
-    # and the `global_sweep` keys become the dropdowns above instead of curve axes.
-    layout = SweepLayout(df, sweep, global_sweep, LABELS, curves=False, vprint=vprint)
-
-    # --- Load the memories -------------------------------------------------
+    # per key on every row for the dropdown to filter on. A cell gets a placeholder
+    # for every combination of their values it was run with, so "All" has a row to
+    # open for every value it holds, even one whose run has not finished.
+    dropdowns = dropdowns_of(df, layout.global_sweep, labels)
+    if dropdowns.keys:
+        vprint(f"Dropdowns: {[labels[k] for k in dropdowns.keys]}")
 
     # Where each checkpoint sits in the list: the rows carry this position, and the
     # page turns the slider's percentage into it (see build_spec).
-    FRACTION_INDEX = {f: i for i, f in enumerate(FRACTIONS)}
-    vprint(f"Checkpoints: {FRACTIONS}")
+    fraction_index = {f: i for i, f in enumerate(FRACTIONS)}
 
-    # The runs with nothing saved yet are in the frame to hold their cells, not to
-    # be drawn. The others are read in a pool of pool_workers processes, each
-    # worker holding one memory at a time, and come back in the frame's order.
-    maps = {}  # run name -> {fraction: {map key: 2D array}}
-    to_load = [name for name in df.index if mem_files[name] is not None]
-    if to_load:
-        workers = pool_workers(len(to_load))
-        with ProcessPoolExecutor(workers) as pool:
-            outcomes = pool.map(
-                load_memory_maps,
-                [mem_files[name] for name in to_load],
-                [run_cfgs[name]["environment"] for name in to_load],
-                repeat(FRACTIONS),
-            )
-            for name, (outcome, value) in tqdm(
-                zip(to_load, outcomes),
-                total=len(to_load),
-                desc="Memories",
-                unit="run",
-            ):
-                if outcome == "unreadable":
-                    tqdm.write(f"WARNING: could not read {mem_files[name]}: {value}")
-                elif outcome == "failed":
-                    tqdm.write(f"WARNING: could not compute maps for {name}: {value}")
-                elif outcome == "no_counter":
-                    vprint(f"{name}: environment has no tabular counter, skipping.")
-                else:
-                    maps[name] = value
-
+    maps = {name: all_maps[name] for name in df.index if name in all_maps}
     if not maps:
-        raise SystemExit(
+        raise NothingToDraw(
             "No run produced a map. The environments may have no tabular counter."
         )
 
-    MAP_KEYS = sorted({
+    map_keys = sorted({
         k for per_frac in maps.values() for per_key in per_frac.values() for k in per_key
     })
-    vprint(f"Maps: {MAP_KEYS}, drawn for {len(maps)} run(s)")
+    vprint(f"Maps: {map_keys}, drawn for {len(maps)} run(s)")
 
-    # The same root every plotting script writes under, so one data directory holds
-    # all of their output side by side.
-    out_dir = os.path.join(args.folder, "plots")
-    os.makedirs(out_dir, exist_ok=True)
-    # Browser tab name: the data directory, then the sweep it was laid out from.
-    sweep_name = os.path.splitext(os.path.basename(args.sweep))[0]
-    folder_name = os.path.basename(os.path.normpath(args.folder))
-    page_title = f"{folder_name} ({sweep_name}) - heatmaps"
-    # File name: the sweep the page was laid out from, and what it draws.
-    out_path = os.path.join(out_dir, f"{sweep_name}_heatmaps.html")
+    page_title, out_path = page_target(args.folder, sweep_name, "heatmaps")
 
     panels = []
     total_rows = 0
+    # Runs a cell already holds a map for, reported with the page: a cell draws one
+    # map, so a second run of the same seed and dropdown values would be painted
+    # over the first with nothing on the page to say so.
+    duplicate_runs = []
 
     for env in sorted(df[ENV].unique(), key=str):
         # Named as the data writes it, overrides and all: the page has no plot config
@@ -949,13 +903,7 @@ if __name__ == "__main__":
         blocks, _curve_axes = layout.blocks(df_env)
         if not blocks:
             continue
-        for block in blocks:
-            vprint(
-                f"Block {block.label or block.index + 1}: "
-                f"{len(block.row_combos)}x{len(block.col_combos)} cell(s), "
-                f"columns {[c[1] for c in block.col_params]}, "
-                f"rows {[c[1] for c in block.row_params]}"
-            )
+        log_blocks(blocks, vprint)
 
         # Pooled per map, not over all of them at once: "Shared scale" pins the
         # colour to the range of the map on screen, and a visit count and a validity
@@ -984,10 +932,10 @@ if __name__ == "__main__":
             for _, row_vals, _, col_vals, cell in iter_cells(block):
                 cell_id = {
                     "_block": b_i,
-                    "_row": label_of(LABELS, block.row_params, row_vals) or " ",
-                    "_col": label_of(LABELS, block.col_params, col_vals) or " ",
+                    "_row": label_of(labels, block.row_params, row_vals) or " ",
+                    "_col": label_of(labels, block.col_params, col_vals) or " ",
                 }
-                cell_runs = runs_of(cell)
+                cell_runs = runs_of(cell, dropdowns, duplicate_runs)
                 # The combinations this cell holds a run for, whether or not that run
                 # has saved a memory yet. A combination it was never run with opens a
                 # row under "All" that nothing can ever fill, so it gets no
@@ -995,13 +943,13 @@ if __name__ == "__main__":
                 # sweep expects and nothing has been read for, and it keeps one of
                 # each rather than dropping out of the grid.
                 ran = {
-                    tuple(values[vega_field_name(LABELS, k)] for k in GLOBAL_KEYS)
+                    tuple(values[dropdowns.fields[k]] for k in dropdowns.keys)
                     for _, _, values in cell_runs
                 }
                 combos = [
-                    combo for combo in GLOBAL_COMBOS
-                    if tuple(combo[vega_field_name(LABELS, k)] for k in GLOBAL_KEYS) in ran
-                ] or GLOBAL_COMBOS
+                    combo for combo in dropdowns.combos
+                    if tuple(combo[dropdowns.fields[k]] for k in dropdowns.keys) in ran
+                ] or dropdowns.combos
                 # One placeholder row per cell and combination, so that "All" finds
                 # one in each of its rows, whatever ran for it. It is what
                 # gives the facet a value to make a cell out of, and it passes the
@@ -1034,7 +982,7 @@ if __name__ == "__main__":
                     for frac, per_key in maps[name].items():
                         # A checkpoint outside the ones asked for has no position on
                         # the slider and cannot be selected.
-                        frac_i = FRACTION_INDEX.get(frac)
+                        frac_i = fraction_index.get(frac)
                         if frac_i is None:
                             continue
                         for key, arr in per_key.items():
@@ -1072,9 +1020,9 @@ if __name__ == "__main__":
             "spec": build_spec(
                 datasets,
                 blocks,
-                MAP_KEYS,
+                map_keys,
                 FRACTIONS,
-                SEEDS,
+                seeds,
                 grid,
                 log_default=False,
                 shared_default=False,
@@ -1082,10 +1030,11 @@ if __name__ == "__main__":
                     k: (float(lo), float(hi)) for k, (lo, hi) in env_ranges.items()
                 },
                 cell_px=int(SUBPLOT_SIZE * 60),
+                dropdowns=dropdowns,
             ),
         })
     if not panels:
-        raise SystemExit("No environment produced a map, so nothing was written.")
+        raise NothingToDraw("No environment produced a map.")
 
     if duplicate_runs:
         shown = [f"{name} (behind {kept})" for name, kept in duplicate_runs[:5]]
@@ -1114,3 +1063,106 @@ if __name__ == "__main__":
             "WARNING: a page this size is slow to open and may hang the browser. "
             "A coarser --progression_step, or --include/--exclude, cuts it down."
         )
+    return out_path
+
+
+# The worker processes of compose_configs and of the memory pool below re-import
+# this module under the spawn start method, and they need only the definitions
+# above.
+if __name__ == "__main__":
+    try:
+        sweeps = load_sweeps(args.sweep)
+    except ValueError as e:
+        parser.error(f"--sweep: {e}")
+
+    # Everything below up to the loop that draws the sweeps is done once, whatever
+    # the number of sweeps.
+    df, run_cfgs, mem_files = read_runs()
+
+    env_configs = load_config_group(args.environments) if args.environments else {}
+    algo_configs = load_config_group(args.algorithms) if args.algorithms else {}
+
+    # One pool for the configurations of every sweep, each composed once however
+    # many sweeps declare it.
+    compose_sweeps(sweeps.values(), progress=True)
+
+    def layout_of(sweep_name, global_sweep, sweep):
+        """Return the SweepLayout of the runs one sweep draws."""
+
+        try:
+            runs = select_runs(
+                df,
+                global_sweep,
+                sweep,
+                env_configs,
+                algo_configs,
+                args.include,
+                args.exclude,
+                "drawn",
+                vprint,
+            )
+        except ValueError as e:
+            parser.error(str(e))
+        # The grid, laid out the way interactive_curves.py lays it out.
+        # `curves=False`: a cell holds one map, so there is nothing to draw several
+        # of in one of them and the `global_sweep` keys become dropdowns instead of
+        # curve axes.
+        return SweepLayout(
+            runs,
+            sweep,
+            global_sweep,
+            curves=False,
+            verb="drawn",
+            vprint=vprint,
+        )
+
+    layouts, skipped = for_each_sweep(sweeps, layout_of, "runs")
+    if not layouts:
+        report_pages([], skipped)
+
+    # --- Load the memories -------------------------------------------------
+
+    vprint(f"\nCheckpoints: {FRACTIONS}")
+
+    # The memories of the runs of every sweep, each read once however many sweeps
+    # draw it. The runs with nothing saved yet are in the frames to hold their
+    # cells, not to be drawn. The others are read in a pool of pool_workers
+    # processes, each worker holding one memory at a time, and come back in the
+    # order of `to_load`.
+    maps = {}  # run name -> {fraction: {map key: 2D array}}
+    drawn = dict.fromkeys(
+        name for layout in layouts.values() for name in layout.df.index
+    )
+    to_load = [name for name in drawn if mem_files[name] is not None]
+    if to_load:
+        workers = pool_workers(len(to_load))
+        with ProcessPoolExecutor(workers) as pool:
+            outcomes = pool.map(
+                load_memory_maps,
+                [mem_files[name] for name in to_load],
+                [run_cfgs[name]["environment"] for name in to_load],
+                repeat(FRACTIONS),
+            )
+            for name, (outcome, value) in tqdm(
+                zip(to_load, outcomes),
+                total=len(to_load),
+                desc="Memories",
+                unit="run",
+            ):
+                if outcome == "unreadable":
+                    tqdm.write(f"WARNING: could not read {mem_files[name]}: {value}")
+                elif outcome == "failed":
+                    tqdm.write(f"WARNING: could not compute maps for {name}: {value}")
+                elif outcome == "no_counter":
+                    vprint(f"{name}: environment has no tabular counter, skipping.")
+                else:
+                    maps[name] = value
+
+    # --- Draw the sweeps ---------------------------------------------------
+
+    written, unwritten = for_each_sweep(
+        {name: sweeps[name] for name in layouts},
+        lambda name, _global_sweep, _sweep: write_page(layouts[name], name, maps),
+        "page",
+    )
+    report_pages(written, skipped + unwritten)

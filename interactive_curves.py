@@ -1,18 +1,20 @@
-"""Draw training curves from a pre-built results.parquet as one interactive page.
+"""Draw training curves from a pre-built results.parquet as one interactive page
+per sweep.
 
-Writes <folder>/plots/<sweep>_curves.html, a self-contained Vega-Lite page with
-one tab per environment, followed by the "avg. AUC", "rliable" and "parameters"
-tabs. The page loads Vega, Vega-Lite and Vega-Embed from a CDN, so opening it
-needs internet access.
+Writes <folder>/plots/<sweep>_curves.html for every sweep that --sweep names, a
+self-contained Vega-Lite page with one tab per environment, followed by the
+"avg. AUC", "rliable" and "parameters" tabs. The page loads Vega, Vega-Lite and
+Vega-Embed from a CDN, so opening it needs internet access.
 
 Layout
 
---sweep is required, and the layout mirrors it. An environment tab holds one
-block of subplots per config_sweep entry, titled by the hyperparameters the entry
-fixes to a single value. The subplots of a block are the combinations of the
-hyperparameters the entry varies, and a subplot holds one curve per global_sweep
-combination. Only the environments the sweep declares get a tab, unless some
-entry declares none, in which case every environment in the data gets one.
+--sweep is required, and the layout of a page mirrors its sweep. An environment
+tab holds one block of subplots per config_sweep entry, titled by the
+hyperparameters the entry fixes to a single value. The subplots of a block are
+the combinations of the hyperparameters the entry varies, and a subplot holds one
+curve per global_sweep combination. Only the environments the sweep declares get
+a tab, unless some entry declares none, in which case every environment in the
+data gets one.
 
 A run is plotted when its whole configuration is one the sweep COMPOSES: the keys
 an entry names, plus everything the config files it selects and
@@ -51,7 +53,8 @@ holding it opened with, when its own control offers that value.
 
 Dragging pans the x axis and the wheel zooms it; with shift held, both act on the
 y axis. Each block pans and zooms on its own, except for the y axis under "Same
-y-lim", which every block shares.
+y-lim", which every block shares. A tab shown again keeps the zoom it was left
+with.
 
 Show modes
 
@@ -119,6 +122,13 @@ are left out.
 
 Options
 
+--sweep takes one or more sweeps and writes a page for each of them. The
+parquet file is read once, and the configurations of every sweep are composed in
+one pool, a configuration that several sweeps declare once. Two sweeps with the
+same file name are refused, since their pages would have the same name. A sweep
+that leaves nothing to plot gets a warning and no page, and the other sweeps
+still get theirs.
+
 --stats picks the statistics to plot. By default every statistic in the data is
 plotted, which can make the HTML file very large.
 
@@ -160,7 +170,6 @@ from src.utils.aggregate import (
 )
 from src.utils.id import CONFIG_ID, decode_stat
 from src.utils.matching import (
-    assign_configs,
     is_null,
     load_config_group,
     null_mask,
@@ -169,32 +178,33 @@ from src.utils.matching import (
 )
 from src.utils.misc import make_vprint, pool_workers
 from src.utils.plot import (
-    ALGO,
     ENV,
-    ENV_ID,
     SEED,
     STEPS_STAT,
     TIME,
+    NothingToDraw,
     SweepLayout,
     add_config_group_args,
-    apply_filters,
     area_over_span,
     ci_bounds,
+    compose_sweeps,
     declared_environments,
+    for_each_sweep,
     html_page,
-    hyperparameter_to_label,
     iter_cells,
-    keep_composed_runs,
-    keep_declared_environments,
     label_of,
+    load_sweeps,
+    log_blocks,
     mask_of,
+    page_target,
     records_of,
+    report_pages,
+    select_runs,
     series_of,
-    swept_keys,
     value_strs,
     vega_field_name,
 )
-from src.utils.sweep import expand_sweep, load_sweep
+from src.utils.sweep import expand_sweep
 
 parser = argparse.ArgumentParser()
 parser.add_argument(
@@ -215,10 +225,12 @@ parser.add_argument(
 )
 parser.add_argument(
     "--sweep",
+    nargs="+",
     required=True,
-    help="Sweep file in SWEEP_DIR (name without .yaml, or a path). It decides the "
-         "layout: one block per config_sweep entry, and an axis per key it "
-         "declares.",
+    metavar="SWEEP",
+    help="Sweep files in SWEEP_DIR (names without .yaml, or paths), one page per "
+         "sweep. A sweep decides the layout of its page: one block per "
+         "config_sweep entry, and an axis per key it declares.",
 )
 parser.add_argument(
     "--include",
@@ -335,9 +347,10 @@ ragged_curves = set()
 vprint = make_vprint(args.verbose)
 
 
-def axes_of(block, row_vals, col_vals, curve_vals):
+def axes_of(block, row_vals, col_vals, curve_params, curve_vals):
     """The three axes a curve sits on, as (hyperparameter columns, their values)
-    pairs, so a caller can walk all of them the same way.
+    pairs, so a caller can walk all of them the same way. `curve_params` are the
+    curve axes' columns, and `curve_vals` the values the curve holds for them.
 
     Together they are what identifies a curve: everything the rows, columns and
     curves of this block vary. Callers that need one flat mapping of
@@ -350,9 +363,10 @@ def axes_of(block, row_vals, col_vals, curve_vals):
     )
 
 
-def iter_curves(cell):
+def iter_curves(cell, curve_params, curve_combos):
     """Walk a cell's curves, yielding (index, values, rows) for each one that has
-    runs behind it.
+    runs behind it. `curve_params` are the curve axes' columns, and
+    `curve_combos` every combination of their values the figure draws.
 
     The index is the curve's position among every combination the figure draws, not
     among the ones this cell happens to hold, so a curve keeps its colour and its
@@ -623,9 +637,9 @@ def time_of(frame):
     }
 
 
-def declared_rows(df_env, env_stem):
-    """Walk what the sweep declares for `env_stem`, yielding (configuration, its
-    rows) for every combination, run or not.
+def declared_rows(df_env, env_stem, global_sweep, sweep):
+    """Walk what the sweep (`global_sweep`, `sweep`) declares for `env_stem`,
+    yielding (configuration, its rows) for every combination, run or not.
 
     A configuration whose runs all failed has no row to be found by, so the walk
     goes over the sweep rather than over the data.
@@ -668,13 +682,15 @@ def seeds_of(frame):
     return sorted(int(s) for s in frame[SEED].dropna().unique())
 
 
-def recap(env_stem, df_env):
-    """Print which seeds are on disk per configuration.
+def recap(env_stem, df_env, global_sweep, sweep, labels):
+    """Print which seeds are on disk per configuration of the sweep
+    (`global_sweep`, `sweep`), naming the hyperparameters by `labels` (see
+    sweep_labels).
 
     The configurations come from the sweep file, so one that never ran is listed
     with no seeds instead of being absent."""
 
-    declared = list(declared_rows(df_env, env_stem))
+    declared = list(declared_rows(df_env, env_stem, global_sweep, sweep))
     keys = [
         k for k in dict.fromkeys(k for hp, _ in declared for k in hp)
         if len({value_str(hp.get(k)) for hp, _ in declared}) > 1
@@ -683,7 +699,7 @@ def recap(env_stem, df_env):
     # it is named by its environment rather than left as a blank row.
     rows = [
         (
-            ", ".join(f"{LABELS[k]}={value_str(hp.get(k))}" for k in keys)
+            ", ".join(f"{labels[k]}={value_str(hp.get(k))}" for k in keys)
             or env_stem,
             seeds_of(sub),
         )
@@ -1386,8 +1402,9 @@ def build_rliable_spec(runs, curve_domain):
     }
 
 
-def build_param_spec(rows):
+def build_param_spec(rows, labels):
     """The last panel: one hyperparameter at a time, whatever varies under it.
+    `labels` names the hyperparameters (see sweep_labels).
 
     A row of the grid is an environment and the last row pools them; a column is
     one of the three scores; and a cell holds a violin per value the chosen
@@ -1421,7 +1438,7 @@ def build_param_spec(rows):
     if not candidates:
         return None
 
-    names = {k: vega_field_name(LABELS, k) for k in candidates}
+    names = {k: vega_field_name(labels, k) for k in candidates}
     stats = sorted({r["statistic"] for r in rows})
 
     # One record per run, carrying the value and the slot it takes for every
@@ -3092,90 +3109,20 @@ def build_spec(
     }
 
 
-# The worker processes of compose_configs and of IQM_POOL re-import this module
-# under the spawn start method, and they need only the definitions above.
-if __name__ == "__main__":
-    if args.with_rliable:
-        IQM_POOL = ProcessPoolExecutor(pool_workers())
-    parquet_path = os.path.join(args.folder, args.parquet)
-    df = pd.read_parquet(parquet_path)
-    vprint(f"\nLoaded parquet file from: {parquet_path}")
-    if all(isinstance(c, str) and c.startswith("(") for c in df.columns):
-        df.columns = pd.MultiIndex.from_tuples([literal_eval(c) for c in df.columns])
+def write_page(layout, sweep_name):
+    """Write the page of a sweep to <folder>/plots/<sweep_name>_curves.html,
+    drawn from the runs `layout` (a SweepLayout under `curves=True`) lays out,
+    and return its path. Raise NothingToDraw when no environment produces a
+    curve."""
 
-    global_sweep, sweep = load_sweep(args.sweep)
+    global unreadable_times
+
+    df, labels = layout.df, layout.labels
+    global_sweep, sweep = layout.global_sweep, layout.sweep
     vprint(
-        f"Sweep {args.sweep}: {len(sweep)} block(s), "
+        f"Sweep {sweep_name}: {len(sweep)} block(s), "
         f"curves from {list(global_sweep)}"
     )
-
-    # Labels are decided over the whole set of hyperparameters at once: a name is the
-    # last dotted segment where that is unique and longer where it is not, so every
-    # key that will ever be labeled has to be here -- the data's columns and the
-    # sweep's keys, which need not be columns.
-    LABELS = hyperparameter_to_label(
-        sorted(
-            {c[1] for c in df.columns if c[0] == "hyperparameter"}
-            | set(global_sweep)
-            | {k for entry in sweep for k in entry}
-        )
-    )
-
-    swept = swept_keys(global_sweep, sweep)
-
-    env_configs = load_config_group(args.environments) if args.environments else {}
-    df[ENV] = (
-        assign_configs(df, env_configs, swept) if env_configs
-        else df[ENV_ID].map(value_str)
-    )
-
-    algo_configs = load_config_group(args.algorithms) if args.algorithms else {}
-    if algo_configs:
-        df[ALGO] = assign_configs(
-            df, algo_configs, swept, overridden_by=(df[ENV], env_configs)
-        )
-
-    # Every statistic of a run is drawn against the steps it recorded, so they are
-    # decoded here, once per run, and series_of receives them already decoded.
-    if STEPS_STAT in df.columns:
-        df[STEPS_STAT] = df[STEPS_STAT].map(decode_stat, na_action="ignore")
-
-    for pairs, flag, keep in (
-        (args.include, "--include", True),
-        (args.exclude, "--exclude", False),
-    ):
-        try:
-            df, filter_messages = apply_filters(df, pairs, flag, keep)
-        except ValueError as e:
-            parser.error(str(e))
-        for message in filter_messages:
-            vprint(message)
-
-    # Only the environments the sweep declares. The parquet file holds whatever ran
-    # in the folder, and a sweep that names two of them is a figure about those two.
-    #
-    # An entry that declares no environment of its own and finds none in
-    # global_sweep constrains none of them, so there is nothing to filter by and the
-    # data decides as before -- the same reading `declared_rows` gives an entry with
-    # no `environment` key. `declared_envs` stays None there, so what follows can
-    # tell "declared nothing" from "declared these".
-    #
-    # Matched on the stem, as the sweep names an environment by its config file
-    # while an overridden run is labeled `<stem> (key=value)`.
-    declared_envs = None
-    # Nothing left to filter, and nothing the sweep did: --include/--exclude emptied
-    # the frame, and the exit below would put the sweep's name to their doing.
-    if not df.empty:
-        declared_envs = declared_environments(sweep, global_sweep)
-        if declared_envs is None:
-            vprint(
-                "\nAt least one sweep entry declares no environment, so every "
-                "environment in the data is plotted."
-            )
-        df = keep_declared_environments(df, declared_envs, "plotted")
-
-    # Only the runs the sweep composes.
-    df = keep_composed_runs(df, sweep, global_sweep, "plotted", vprint)
 
     # The y limits a labels file can carry are left out on purpose: an explicit domain
     # overrides a scale-bound zoom, and the y axis would stop moving.
@@ -3183,21 +3130,7 @@ if __name__ == "__main__":
     envs_present = sorted(df[ENV].unique(), key=str)
     vprint(f"\n{len(envs_present)} environment(s) found: {envs_present}")
 
-    # The grid. `curves=True`: the keys `global_sweep` declares become the curve
-    # axes, a line per combination drawn over each other in one cell, which is the
-    # dimension interactive_heatmaps.py spends on a dropdown instead.
-    layout = SweepLayout(df, sweep, global_sweep, LABELS, curves=True, vprint=vprint)
-
-    # The same root every plotting script writes under, so one data directory holds
-    # all of their output side by side.
-    out_dir = os.path.join(args.folder, "plots")
-    os.makedirs(out_dir, exist_ok=True)
-    # Browser tab name: the data directory, then the sweep it was laid out from.
-    sweep_name = os.path.splitext(os.path.basename(args.sweep))[0]
-    folder_name = os.path.basename(os.path.normpath(args.folder))
-    page_title = f"{folder_name} ({sweep_name}) - curves"
-    # File name: the sweep the page was laid out from, and what it draws.
-    out_path = os.path.join(out_dir, f"{sweep_name}_curves.html")
+    page_title, out_path = page_target(args.folder, sweep_name, "curves")
 
     total_cells = 0
     panels = []
@@ -3233,17 +3166,11 @@ if __name__ == "__main__":
             continue
         curve_params = [c for c, _ in curve_axes]
         curve_combos = list(itertools.product(*[v for _, v in curve_axes]))
-        for block in blocks:
-            vprint(
-                f"Block {block.label or block.index + 1}: "
-                f"{len(block.row_combos)}x{len(block.col_combos)} cell(s), "
-                f"columns {[c[1] for c in block.col_params]}, "
-                f"rows {[c[1] for c in block.row_params]}"
-            )
+        log_blocks(blocks, vprint)
         vprint(f"Curves: {[c[1] for c in curve_params]} -> {len(curve_combos)} per cell")
 
         if args.verbose:
-            recap(env_stem, df_env)
+            recap(env_stem, df_env, global_sweep, sweep, labels)
 
         # `time` is not among them: it has a mode of its own, and offering it here
         # would draw a run's duration a second time, in seconds, as a curve, as an
@@ -3284,7 +3211,7 @@ if __name__ == "__main__":
         # their own cell, so filtering one would just blank cells out.
         fields = {"statistic": "statistic"}
         for c in curve_params:
-            fields.setdefault(vega_field_name(LABELS, c[1]), LABELS[c[1]])
+            fields.setdefault(vega_field_name(labels, c[1]), labels[c[1]])
 
         # The rows as DataFrames, one per curve and row kind (see rows_of), and the
         # fields of the curve each one belongs to, which are set on its rows once
@@ -3301,14 +3228,18 @@ if __name__ == "__main__":
         )
         for block in blocks:
             for _, row_vals, _, col_vals, cell in iter_cells(block):
-                for curve_i, curve_vals, curve in iter_curves(cell):
+                for curve_i, curve_vals, curve in iter_curves(
+                    cell,
+                    curve_params,
+                    curve_combos,
+                ):
                     base = {
                         # The sweep entry, not the block's place in the list: see
                         # where the blocks are built.
                         "_block": block.index,
-                        "_row": label_of(LABELS, block.row_params, row_vals) or " ",
-                        "_col": label_of(LABELS, block.col_params, col_vals) or " ",
-                        "_curve": label_of(LABELS, curve_params, curve_vals) or " ",
+                        "_row": label_of(labels, block.row_params, row_vals) or " ",
+                        "_col": label_of(labels, block.col_params, col_vals) or " ",
+                        "_curve": label_of(labels, curve_params, curve_vals) or " ",
                         # Where the bar sits: the curve's own index, so a cell
                         # missing a curve leaves a gap instead of shifting the
                         # rest along, as the AUC bars are drawn.
@@ -3319,9 +3250,15 @@ if __name__ == "__main__":
                     # or none at all -- is not part of that comparison and is left
                     # out of the field entirely.
                     varied = {}
-                    for params, values in axes_of(block, row_vals, col_vals, curve_vals):
+                    for params, values in axes_of(
+                        block,
+                        row_vals,
+                        col_vals,
+                        curve_params,
+                        curve_vals,
+                    ):
                         base.update({
-                            vega_field_name(LABELS, p[1]): value_str(v)
+                            vega_field_name(labels, p[1]): value_str(v)
                             for p, v in zip(params, values)
                         })
                         varied.update({
@@ -3468,11 +3405,9 @@ if __name__ == "__main__":
             f"{len(blocks)} block(s))"
         )
 
-    if IQM_POOL is not None:
-        IQM_POOL.shutdown()
-
     # Environments the sweep declares that left no run at all. The loop above walks
     # what the data holds, so it never reaches them.
+    declared_envs = declared_environments(sweep, global_sweep)
     if declared_envs is not None:
         absent_envs = sorted(
             declared_envs - {split_config_label(str(e))[0] for e in envs_present}
@@ -3545,7 +3480,7 @@ if __name__ == "__main__":
         })
 
     if not panels:
-        raise SystemExit("No environment produced a curve, so no page was written.")
+        raise NothingToDraw("No environment produced a curve.")
 
     # After the environments and before the parameters: the same bars with the
     # environment dimension averaged away, which is the number a table would report.
@@ -3575,7 +3510,7 @@ if __name__ == "__main__":
 
     # Last tab, after the environments: the same runs regrouped by one hyperparameter
     # at a time rather than by the sweep's layout.
-    param_spec = build_param_spec(param_rows) if param_rows else None
+    param_spec = build_param_spec(param_rows, labels) if param_rows else None
     if param_spec is None:
         print(
             "No hyperparameter varies under any sweep entry, so the "
@@ -3592,3 +3527,74 @@ if __name__ == "__main__":
         f"\n{len(envs_present)} environment(s), {total_cells} grid cell(s) total, "
         f"{len(panels)} tab(s) -> {out_path}"
     )
+    return out_path
+
+
+# The worker processes of compose_configs and of IQM_POOL re-import this module
+# under the spawn start method, and they need only the definitions above.
+if __name__ == "__main__":
+    try:
+        sweeps = load_sweeps(args.sweep)
+    except ValueError as e:
+        parser.error(f"--sweep: {e}")
+
+    # Everything below up to the loop over the sweeps is done once, whatever the
+    # number of sweeps.
+    parquet_path = os.path.join(args.folder, args.parquet)
+    df = pd.read_parquet(parquet_path)
+    vprint(f"\nLoaded parquet file from: {parquet_path}")
+    if all(isinstance(c, str) and c.startswith("(") for c in df.columns):
+        df.columns = pd.MultiIndex.from_tuples([literal_eval(c) for c in df.columns])
+
+    # Every statistic of a run is drawn against the steps it recorded, so they are
+    # decoded here, once per run, and series_of receives them already decoded.
+    if STEPS_STAT in df.columns:
+        df[STEPS_STAT] = df[STEPS_STAT].map(decode_stat, na_action="ignore")
+
+    env_configs = load_config_group(args.environments) if args.environments else {}
+    algo_configs = load_config_group(args.algorithms) if args.algorithms else {}
+
+    # One pool for the configurations of every sweep, each composed once however
+    # many sweeps declare it.
+    compose_sweeps(sweeps.values(), progress=True)
+
+    # After the composing, so that its pool and this one are never open together.
+    if args.with_rliable:
+        IQM_POOL = ProcessPoolExecutor(pool_workers())
+
+    def page_of(sweep_name, global_sweep, sweep):
+        """Lay out the runs of one sweep and write its page (see write_page)."""
+
+        try:
+            runs = select_runs(
+                df,
+                global_sweep,
+                sweep,
+                env_configs,
+                algo_configs,
+                args.include,
+                args.exclude,
+                "plotted",
+                vprint,
+            )
+        except ValueError as e:
+            parser.error(str(e))
+        # `curves=True`: the keys `global_sweep` declares become the curve axes, a
+        # line per combination drawn over each other in one cell, which is the
+        # dimension interactive_heatmaps.py spends on a dropdown instead.
+        layout = SweepLayout(
+            runs,
+            sweep,
+            global_sweep,
+            curves=True,
+            verb="plotted",
+            vprint=vprint,
+        )
+        return write_page(layout, sweep_name)
+
+    written, skipped = for_each_sweep(sweeps, page_of, "page")
+
+    if IQM_POOL is not None:
+        IQM_POOL.shutdown()
+
+    report_pages(written, skipped)

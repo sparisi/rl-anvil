@@ -12,6 +12,7 @@ import io
 import itertools
 import json
 import os
+import re
 import shutil
 import urllib.error
 import urllib.request
@@ -20,6 +21,7 @@ import zipfile
 import ast
 from dataclasses import dataclass
 from functools import lru_cache
+from html import escape
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -48,7 +50,7 @@ from src.utils.matching import (
     value_str,
 )
 from src.utils.misc import warn_once
-from src.utils.sweep import config_groups, expand_sweep, format_override
+from src.utils.sweep import config_groups, expand_sweep, format_override, load_sweep
 
 
 # -----------------------------------------------------------------------------
@@ -418,14 +420,16 @@ def style_entries(plot_cfg: dict, blocks=("configs",)):
     return entries
 
 
-def hyperparameter_strings(frame) -> dict:
-    """Return {hyperparameter: its column of `frame` rendered by value_str}, the
-    form composed_mask compares. Computed once, it serves every composed_mask
-    call on the same frame."""
+def hyperparameter_strings(frame, assigned: tuple = ()) -> dict:
+    """Return {hyperparameter: its column of `frame` rendered by value_str},
+    without the hyperparameters `assigned` names, the form composed_mask and
+    composed_sweep_mask compare. Computed once, it serves every comparison on the
+    same frame."""
 
     return {
         c[1]: frame[c].map(value_str)
-        for c in frame.columns if c[0] == "hyperparameter"
+        for c in frame.columns
+        if c[0] == "hyperparameter" and c[1] not in assigned
     }
 
 
@@ -547,15 +551,30 @@ def entry_rows(frame, as_str, cache, env, index, entry, ignored, matched):
     return cache[key]
 
 
-def recorded_strs(df: pd.DataFrame, assigned: tuple = LABEL_KEYS) -> dict:
-    """Return the hyperparameter columns of `df` rendered by value_str, as
-    {key: Series}, without the columns `assigned` names (see
-    composed_sweep_mask)."""
+def sweep_overrides(global_sweep: dict, sweep: list) -> list:
+    """Return the overrides of every configuration a sweep declares, one tuple
+    per configuration, in the form composed_config takes."""
 
-    return {
-        c[1]: df[c].map(value_str) for c in df.columns
-        if c[0] == "hyperparameter" and c[1] not in assigned
-    }
+    return [
+        tuple(format_override(k, v) for k, v in hp.items())
+        for hp in expand_sweep(global_sweep, sweep)
+    ]
+
+
+def compose_sweeps(sweeps, progress: bool = False):
+    """Compose every configuration of every (global_sweep, sweep) pair in
+    `sweeps` in one call of compose_configs, which composes a configuration
+    declared by several sweeps once. `progress` shows a tqdm bar over the
+    configurations composed."""
+
+    compose_configs(
+        [
+            overrides
+            for global_sweep, sweep in sweeps
+            for overrides in sweep_overrides(global_sweep, sweep)
+        ],
+        progress=progress,
+    )
 
 
 def composed_sweep_mask(
@@ -563,7 +582,6 @@ def composed_sweep_mask(
     sweep: list,
     global_sweep: dict,
     assigned: tuple = LABEL_KEYS,
-    progress: bool = False,
     as_str: dict | None = None,
 ) -> tuple[pd.Series, str]:
     """The rows whose whole recorded configuration is one a sweep COMPOSES, as
@@ -586,18 +604,17 @@ def composed_sweep_mask(
     contents are compared, which is what decides the config.
 
     The configurations not composed yet are composed in worker processes (see
-    src.utils.id.compose_configs). `progress` shows a tqdm bar over them, and
-    another over the configurations as the runs are matched against them.
+    src.utils.id.compose_configs).
 
-    `as_str` is recorded_strs of `df` and `assigned`, for a caller matching the
-    same frame several times; None renders it here.
+    `as_str` is hyperparameter_strings of `df` and `assigned`, for a caller
+    matching the same frame several times; None renders it here.
 
     The message says how the comparison was split, for a caller being verbose."""
 
     # value_str once per column, not once per configuration: the comparison below
     # runs for every combination the sweep declares.
     if as_str is None:
-        as_str = recorded_strs(df, assigned)
+        as_str = hyperparameter_strings(df, assigned)
     # A column holding one value throughout cannot tell two runs apart, so it is
     # checked once per configuration as a scalar instead of as a mask over every
     # row. A configuration that disagrees on one of them matches no run, and the
@@ -610,18 +627,10 @@ def composed_sweep_mask(
         key: series for key, series in as_str.items() if key not in constant
     }
 
-    configs = [
-        tuple(format_override(k, v) for k, v in hp.items())
-        for hp in expand_sweep(global_sweep, sweep)
-    ]
-    compose_configs(configs, progress=progress)
+    configs = sweep_overrides(global_sweep, sweep)
+    compose_configs(configs)
     composed = pd.Series(False, index=df.index)
-    for overrides in tqdm(
-        configs,
-        desc="Matching runs",
-        unit="config",
-        disable=not progress,
-    ):
+    for overrides in configs:
         flat = composed_config(overrides)
         # A key the composed config sets and the data has no column for is a
         # key no run recorded, so no run has this configuration. A null is
@@ -1712,7 +1721,7 @@ def vega_field_name(labels, key):
 # The columns a cell is decoded from: where a run's seed is recorded (SEED, from
 # src.utils.id), how many steps it trained for, and the training step each of
 # its points was recorded at.
-STEPS =("hyperparameter", "experiment.training_steps")
+STEPS = ("hyperparameter", "experiment.training_steps")
 STEPS_STAT = ("statistic", "steps")
 
 # The columns every script that reads a run needs by name. `environment` and
@@ -1998,8 +2007,23 @@ def swept_keys(global_sweep: dict, sweep: list) -> frozenset:
     return frozenset(k for k in declared if "." in k)
 
 
+class NothingToDraw(Exception):
+    """Raised when the runs of a sweep leave nothing to draw. The message says
+    why."""
+
+
 class SweepLayout:
-    """The grid one sweep file lays out, over one data frame.
+    """The grid one sweep file lays out, over the runs the sweep composes.
+
+    Of the runs in `df`, the layout keeps those whose whole configuration some
+    entry of the sweep composes (see composed_sweep_mask), as `self.df`, and it
+    prints how many it leaves out, with `verb` saying what is not done with them
+    -- "plotted", "drawn". It raises NothingToDraw when it keeps no run.
+
+    An entry declares part of a configuration; the rest comes from the config
+    files it selects and from configs/default.yaml under them, so a run launched
+    before any of those changed no longer belongs to the sweep even where every
+    key the entry declares still agrees.
 
     `curves` says what a cell holds. With it, the keys `global_sweep` declares
     become the curve axes -- a line per combination, drawn over each other in one
@@ -2007,27 +2031,88 @@ class SweepLayout:
     and there is nothing to overlay, so they become no axis at all and the caller
     spends them on a dropdown instead.
 
-    `labels` is the map hyperparameter_to_label built, for the titles."""
+    `self.labels` names the hyperparameters of the page (see sweep_labels), for
+    the titles and for the caller."""
 
-    def __init__(self, df, sweep, global_sweep, labels, curves, vprint=None):
-        self.df = df
+    def __init__(self, df, sweep, global_sweep, curves, verb, vprint=None):
         self.sweep = sweep
         self.global_sweep = global_sweep
-        self.labels = labels
+        self.labels = sweep_labels(df, global_sweep, sweep)
         self.curves = curves
         self.vprint = vprint or (lambda *a: None)
-        # One mask per entry, over the whole frame, of the rows whose whole
-        # configuration the entry composes (see composed_sweep_mask). The
-        # comparison is made row by row, so the mask of an environment's rows is
-        # this mask indexed by them. A tqdm bar counts the entries. The columns
-        # are rendered by value_str once and shared by every entry.
-        as_str = recorded_strs(df)
-        self._entry_masks = [
-            composed_sweep_mask(df, [entry], global_sweep, as_str=as_str)[0]
-            for entry in tqdm(sweep, desc="Matching sweep entries", unit="entry")
+
+        # One mask per entry, of the rows whose whole configuration the entry
+        # composes (see composed_sweep_mask). The configurations of a sweep are
+        # those of its entries, so the sweep composes the rows of the union. A
+        # tqdm bar counts the entries. The columns are rendered by value_str once
+        # and shared by every entry.
+        as_str = hyperparameter_strings(df, LABEL_KEYS)
+        masks = []
+        composed = pd.Series(False, index=df.index)
+        for entry in tqdm(sweep, desc="Matching sweep entries", unit="entry"):
+            mask, message = composed_sweep_mask(
+                df,
+                [entry],
+                global_sweep,
+                as_str=as_str,
+            )
+            masks.append(mask)
+            composed |= mask
+        if masks:
+            self.vprint(f"\n{message}")
+        outside = int((~composed).sum())
+        if outside:
+            print(
+                f"{outside} run(s) do not match any configuration the sweep composes "
+                f"and are not {verb}."
+            )
+        self.df = df[composed]
+        if self.df.empty:
+            raise NothingToDraw(
+                "No run in the data matches a configuration the sweep composes."
+            )
+        # The comparison is made row by row, so the mask of an environment's rows
+        # is this mask indexed by them.
+        self._entry_masks = [mask[composed] for mask in masks]
+
+        # The environment separates figures and the seed is the confidence band,
+        # so neither can be a row, a column or a curve within one figure.
+        self._hp_cols = [
+            c for c in self.df.columns
+            if c[0] == "hyperparameter" and c[1] not in (SEED[1], ENV[1])
         ]
-        self._curve_axes = None
-        self._axis_roles = None
+
+        # The curve axes are read from every run, not from one environment's:
+        # `values_of` appends values it finds in the data after the declared ones,
+        # so an environment that ran an extra value would number its curves
+        # differently from its neighbours -- and a curve's index is what its
+        # colour, its bar's position and the average-AUC tab all match on across
+        # environments.
+        self.curve_axes = []
+        if curves:
+            for key, declared in global_sweep.items():
+                col = ("hyperparameter", key)
+                if len(declared) > 1 and col in self._hp_cols:
+                    self.curve_axes.append((col, values_of(self.df, col, declared)))
+
+        # A key that splits the grid of any entry is a column in every block or a
+        # row in every block. The keys alternate between the two in the order the
+        # sweep file first declares them, columns first. An entry whose two or
+        # more axes all have one role alternates its own axes instead (see the end
+        # of the loop in `blocks`).
+        keys = []
+        for entry in sweep:
+            for key, declared in entry.items():
+                if (
+                    key not in global_sweep
+                    and len(declared) > 1
+                    and ("hyperparameter", key) in self._hp_cols
+                    and key not in keys
+                ):
+                    keys.append(key)
+        self._axis_roles = {
+            key: "col" if j % 2 == 0 else "row" for j, key in enumerate(keys)
+        }
 
     def entry_rows(self, i):
         """Return the rows whose whole configuration sweep entry `i` composes
@@ -2065,64 +2150,13 @@ class SweepLayout:
         entry declares, but set apart by a key another entry declares, stays out
         of it. A configuration two entries both compose is in both blocks.
 
-        `df_env` is a slice of the rows of the frame the layout was built on,
-        since each block's rows are read from its entry's mask (see __init__) by
-        their index."""
+        `df_env` is a slice of the rows of `self.df`, since each block's rows are
+        read from its entry's mask (see __init__) by their index."""
 
-        # The environment separates figures and the seed is the confidence band,
-        # so neither can be a row, a column or a curve within one figure.
-        hp_cols = [
-            c for c in df_env.columns
-            if c[0] == "hyperparameter"
-            and c[1] not in (SEED[1], ENV[1])
-        ]
-
-        # The curve axes are read from the WHOLE frame, not this environment's
-        # slice. `values_of` appends values it finds in the data after the
-        # declared ones, so an environment that ran an extra value would number
-        # its curves differently from its neighbours -- and a curve's index is
-        # what its colour, its bar's position and the average-AUC tab all match
-        # on across environments.
-        #
-        # Computed once for that reason: nothing in it comes from `df_env`, since
-        # a non-empty slice has the frame's own columns.
-        if self._curve_axes is None:
-            self._curve_axes = []
-            if self.curves:
-                for key, declared in self.global_sweep.items():
-                    col = ("hyperparameter", key)
-                    if len(declared) > 1 and col in hp_cols:
-                        self._curve_axes.append(
-                            (col, values_of(self.df, col, declared))
-                        )
-        curve_axes = self._curve_axes
-
-        # A key that splits the grid of any entry is a column in every block or
-        # a row in every block. The keys alternate between the two in the order
-        # the sweep file first declares them, columns first. An entry whose two
-        # or more axes all have one role alternates its own axes instead (see
-        # the end of the loop below).
-        if self._axis_roles is None:
-            keys = []
-            for entry in self.sweep:
-                for key, declared in entry.items():
-                    if (
-                        key not in self.global_sweep
-                        and len(declared) > 1
-                        and ("hyperparameter", key) in hp_cols
-                        and key not in keys
-                    ):
-                        keys.append(key)
-            self._axis_roles = {
-                key: "col" if j % 2 == 0 else "row" for j, key in enumerate(keys)
-            }
-
+        hp_cols = self._hp_cols
         blocks = []
-        matched = pd.Series(False, index=df_env.index)
         for i, entry in enumerate(self.sweep):
-            mask = self._entry_masks[i].loc[df_env.index]
-            sub = df_env[mask]
-            matched |= mask
+            sub = df_env[self._entry_masks[i].loc[df_env.index]]
             if sub.empty:
                 self.vprint(f"sweep entry {i + 1} matched no rows, skipping.")
                 continue
@@ -2198,13 +2232,7 @@ class SweepLayout:
                 cols, rows = axes[0::2], axes[1::2]
             blocks.append(make_block(pinned, sub, cols, rows, index=i))
 
-        unmatched = int((~matched).sum())
-        if unmatched:
-            print(
-                f"WARNING: {unmatched} row(s) match no sweep entry and are not "
-                f"plotted."
-            )
-        return blocks, curve_axes
+        return blocks, self.curve_axes
 
 
 def declared_environments(sweep: list, global_sweep: dict):
@@ -2226,7 +2254,8 @@ def declared_environments(sweep: list, global_sweep: dict):
 
 def keep_declared_environments(df, declared_envs, verb: str):
     """Drop the runs whose environment the sweep does not declare, and return the
-    frame. `declared_envs` of None leaves it alone.
+    frame. `declared_envs` of None leaves it alone. Raise NothingToDraw when no
+    run is left.
 
     The parquet file holds whatever ran in the folder, and a sweep that names
     two environments is a figure about those two. Matched on the stem, as the
@@ -2248,41 +2277,142 @@ def keep_declared_environments(df, declared_envs, verb: str):
         )
     df = df[keep_env]
     if df.empty:
-        raise SystemExit(
+        raise NothingToDraw(
             f"No run in the data belongs to an environment the sweep declares: "
-            f"{sorted(declared_envs)}"
+            f"{sorted(declared_envs)}."
         )
     return df
 
 
-def keep_composed_runs(df, sweep, global_sweep, verb: str, vprint=lambda *a: None):
-    """Drop the runs whose whole configuration is not one the sweep composes, and
-    return the frame (see composed_sweep_mask).
+def select_runs(
+    df,
+    global_sweep,
+    sweep,
+    env_configs,
+    algo_configs,
+    include,
+    exclude,
+    verb: str,
+    vprint=lambda *a: None,
+):
+    """Return the runs of `df` that the sweep (`global_sweep`, `sweep`) can lay
+    out: those that the KEY=VALUE pairs of `include` and `exclude` keep (see
+    apply_filters), in an environment the sweep declares. Raise NothingToDraw
+    when no run is left, and ValueError on a malformed pair or a key the frame
+    does not have.
 
-    An entry declares part of a configuration; the rest comes from the config
-    files it selects and from configs/default.yaml under them, so a run launched
-    before any of those changed no longer belongs to the sweep even where every
-    key the entry declares still agrees.
+    The environment and the algorithm each run was launched from are put on a
+    copy of `df` first (see assign_groups), from `env_configs` and
+    `algo_configs`, the config groups that --environments and --algorithms
+    load. Which YAML a run matches depends on the keys the sweep overrides, and
+    the pairs can name either label. `verb` is what the caller does with a run
+    -- "plotted", "drawn" -- for the messages."""
 
-    Two tqdm bars count the sweep's configurations, as they are composed and as
-    the runs are matched against them."""
-
+    df = df.copy(deep=False)
+    assign_groups(df, env_configs, algo_configs, swept_keys(global_sweep, sweep))
+    for pairs, flag, keep in (
+        (include, "--include", True),
+        (exclude, "--exclude", False),
+    ):
+        df, messages = apply_filters(df, pairs, flag, keep)
+        for message in messages:
+            vprint(message)
     if df.empty:
-        return df
-    composed, message = composed_sweep_mask(df, sweep, global_sweep, progress=True)
-    vprint(f"\n{message}")
-    outside = int((~composed).sum())
-    if outside:
-        print(
-            f"{outside} run(s) do not match any configuration the sweep composes "
-            f"and are not {verb}."
+        raise NothingToDraw("No run is left after --include and --exclude.")
+
+    declared_envs = declared_environments(sweep, global_sweep)
+    if declared_envs is None:
+        vprint(
+            "\nAt least one sweep entry declares no environment, so every "
+            f"environment in the data is {verb}."
         )
-    df = df[composed]
-    if df.empty:
-        raise SystemExit(
-            "No run in the data matches a configuration the sweep composes."
+    return keep_declared_environments(df, declared_envs, verb)
+
+
+def sweep_labels(df, global_sweep, sweep) -> dict:
+    """Return the labels of the hyperparameters of a page (see
+    hyperparameter_to_label), decided over the hyperparameter columns of `df`
+    and every key the sweep (`global_sweep`, `sweep`) declares, which need not
+    be a column.
+
+    A label is the last dotted segment of its key where that is unique and
+    longer where it is not, so every key that is ever labeled is in the set."""
+
+    return hyperparameter_to_label(
+        sorted(
+            {c[1] for c in df.columns if c[0] == "hyperparameter"}
+            | set(global_sweep)
+            | {k for entry in sweep for k in entry}
         )
-    return df
+    )
+
+
+def log_blocks(blocks, vprint):
+    """Print through `vprint` the cells, columns and rows of every block of
+    `blocks`."""
+
+    for block in blocks:
+        vprint(
+            f"Block {block.label or block.index + 1}: "
+            f"{len(block.row_combos)}x{len(block.col_combos)} cell(s), "
+            f"columns {[c[1] for c in block.col_params]}, "
+            f"rows {[c[1] for c in block.row_params]}"
+        )
+
+
+def load_sweeps(paths) -> dict:
+    """Load every sweep file of `paths` (see load_sweep) and return
+    {name: (global_sweep, sweep)}, the name being the file name without its
+    extension. Raise ValueError when two paths have the same name, since a page
+    is named after its sweep."""
+
+    names = [os.path.splitext(os.path.basename(p))[0] for p in paths]
+    repeated = sorted({n for n in names if names.count(n) > 1})
+    if repeated:
+        raise ValueError(f"more than one sweep file is named {repeated}")
+    return {name: load_sweep(path) for name, path in zip(names, paths)}
+
+
+def page_target(folder, sweep_name: str, kind: str) -> tuple[str, str]:
+    """Return (title, path) of the `kind` page of a sweep, creating its
+    directory. The title names the data directory `folder`, the sweep and
+    `kind`, and the path is <folder>/plots/<sweep_name>_<kind>.html, under the
+    root every plotting script writes to."""
+
+    out_dir = os.path.join(folder, "plots")
+    os.makedirs(out_dir, exist_ok=True)
+    folder_name = os.path.basename(os.path.normpath(folder))
+    return (
+        f"{folder_name} ({sweep_name}) - {kind}",
+        os.path.join(out_dir, f"{sweep_name}_{kind}.html"),
+    )
+
+
+def for_each_sweep(sweeps: dict, step, stage: str) -> tuple[dict, list]:
+    """Call `step(name, global_sweep, sweep)` for every sweep of `sweeps`,
+    {name: (global_sweep, sweep)}, each under a header naming the sweep and
+    `stage`, and return ({name: what `step` returned}, [names skipped]). A sweep
+    whose step raises NothingToDraw is skipped with a warning."""
+
+    done, skipped = {}, []
+    for name, (global_sweep, sweep) in sweeps.items():
+        print(f"\n{'#' * 60}\nSweep: {name} ({stage})\n{'#' * 60}")
+        try:
+            done[name] = step(name, global_sweep, sweep)
+        except NothingToDraw as e:
+            print(f"WARNING: {e} No page is written for {name}.")
+            skipped.append(name)
+    return done, skipped
+
+
+def report_pages(written, skipped):
+    """Exit when `written` holds no page, and otherwise print the sweeps of
+    `skipped`, which got no page."""
+
+    if not written:
+        raise SystemExit("No sweep produced a page.")
+    if skipped:
+        print(f"\n{len(written)} page(s) written, none for: {skipped}")
 
 
 # -----------------------------------------------------------------------------
@@ -2296,7 +2426,9 @@ def keep_composed_runs(df, sweep, global_sweep, verb: str, vprint=lambda *a: Non
 #
 # Substituted rather than formatted: the body is a page of JavaScript, and under
 # str.format every brace in it has to be doubled -- so one brace typed singly is
-# a KeyError raised a long way from the line that caused it.
+# a KeyError raised a long way from the line that caused it. The placeholders are
+# substituted in one pass, so a value holding a placeholder's name is written as
+# it is.
 _PAGE_TEMPLATE = """<!doctype html>
 <html>
 <head>
@@ -2408,12 +2540,47 @@ __DATA__
     });
   }
 
+  // The params of `spec` bound to scales (the pan and zoom of a view), at every
+  // depth of its views.
+  function scaleParams(spec, found = []) {
+    if (Array.isArray(spec)) {
+      spec.forEach(s => scaleParams(s, found));
+    } else if (spec && typeof spec === 'object') {
+      (spec.params || []).forEach(p => { if (p.bind === 'scales') { found.push(p); } });
+      Object.keys(spec)
+        .filter(k => k !== 'params' && k !== 'datasets' && k !== 'data')
+        .forEach(k => scaleParams(spec[k], found));
+    }
+    return found;
+  }
+
+  // The extents `view` is zoomed to: for each param named in `names` whose
+  // selection holds an interval, its extent on every channel it selects.
+  function zoomOf(view, names) {
+    const zoom = {};
+    names.forEach(name => {
+      try {
+        const tuple = view.data(name + '_store')[0];
+        if (!tuple) { return; }
+        zoom[name] = {};
+        tuple.fields.forEach((f, k) => { zoom[name][f.channel] = tuple.values[k]; });
+      } catch (e) {}
+    });
+    return zoom;
+  }
+
   // Clear a panel's controls and embed `spec` into it, handing the view back.
   // The embeds of a panel run one at a time, in the order asked: each starts
   // after the one before it has finished. A panel left while it was being
   // embedded has its view and plots released when the embed finishes, and hands
   // back undefined. The spec is copied when the embed is asked for, so an embed
   // still waiting when its panel is left keeps the rows it was asked with.
+  //
+  // The first embed asked after a panel is shown starts zoomed to the extents
+  // in `zooms` that the panel was left with: the spec is copied without its rows,
+  // and every param bound to scales that `zooms` names starts with its extents
+  // as its value. `scaleNames` holds the names of the params bound to scales in
+  // the spec each panel's view was embedded from.
   //
   // `embeds` holds the vega-embed result of each panel's view. A view is
   // released through its result's finalize, which also removes the listeners
@@ -2422,8 +2589,19 @@ __DATA__
   // has finished.
   const embedding = [];
   const embeds = [];
+  const zooms = [];
+  const scaleNames = [];
+  let zoomed = null;
   function embedInto(i, spec) {
-    const asked = Object.assign({}, spec);
+    let asked = Object.assign({}, spec);
+    const zoom = zoomed === i ? zooms[i] : null;
+    zoomed = null;
+    if (zoom && Object.keys(zoom).length) {
+      asked = JSON.parse(JSON.stringify(Object.assign({}, spec, {datasets: undefined})));
+      if (spec.datasets) { asked.datasets = spec.datasets; }
+      scaleParams(asked).forEach(p => { if (p.name in zoom) { p.value = zoom[p.name]; } });
+    }
+    const names = scaleParams(asked).map(p => p.name);
     const run = (embedding[i] || Promise.resolve()).then(() => {
       if (embeds[i]) { embeds[i].finalize(); embeds[i] = null; views[i] = null; }
       document.getElementById('controls' + i).innerHTML = '';
@@ -2438,6 +2616,7 @@ __DATA__
             return undefined;
           }
           embeds[i] = result;
+          scaleNames[i] = names;
           return (views[i] = result.view);
         })
         .catch(err => { showError(i, err); });
@@ -2449,13 +2628,14 @@ __DATA__
 __RENDER__
 
   // Only the panel on screen holds a view and its rows. The panel left keeps its
-  // bound param values, its shared ones that differ from the value the panel was
-  // shown with go into `shared`, and its view, plots and rows are released. A
-  // panel is embedded when it is shown: vega sizes a chart from its container,
-  // and a hidden one has no width. It is shown with the values it was left with,
-  // overridden by every value in `shared` that its own shared param of the same
-  // name accepts. A shared param that `shared` does not hold yet goes into it
-  // with the value the panel is shown with.
+  // bound param values and the extents it is zoomed to, its shared ones that
+  // differ from the value the panel was shown with go into `shared`, and its
+  // view, plots and rows are released. A panel is embedded when it is shown:
+  // vega sizes a chart from its container, and a hidden one has no width. It is
+  // shown with the values and the zoom it was left with, its values overridden
+  // by every value in `shared` that its own shared param of the same name
+  // accepts. A shared param that `shared` does not hold yet goes into it with
+  // the value the panel is shown with.
   function show(i) {
     if (current === i) { return; }
     if (current !== null && views[current]) {
@@ -2468,6 +2648,7 @@ __RENDER__
           if (isShared(p) && value !== shown[p.name]) { shared[p.name] = value; }
         } catch (e) {}
       });
+      zooms[current] = zoomOf(view, scaleNames[current]);
       embeds[current].finalize();
       embeds[current] = null;
       views[current] = null;
@@ -2486,6 +2667,7 @@ __RENDER__
       shown[p.name] = p.name in carry ? carry[p.name] : p.value;
       if (!(p.name in shared)) { shared[p.name] = shown[p.name]; }
     });
+    zoomed = i;
     render(i, Object.keys(carry).length ? carry : null);
   }
 
@@ -2538,6 +2720,7 @@ def records_of(frame):
 def html_page(title: str, panels: list, render_js: str, local_params: tuple = ()) -> str:
     """Build one interactive page and return it as text. The page loads Vega,
     Vega-Lite and Vega-Embed from a CDN, so opening it needs internet access.
+    `title` is HTML-escaped into the page's <title>.
 
     `render_js` is the JavaScript that draws a panel: it must define
     `render(i, carry)`, which embeds panel `i` (see embedInto) carrying the
@@ -2548,7 +2731,10 @@ def html_page(title: str, panels: list, render_js: str, local_params: tuple = ()
     value is the one the first panel holding it was shown with, then the one it
     was last changed to in a panel, and it overrides the panel's own when the
     panel's input accepts it. A param named in `local_params` keeps a value of
-    its own in every panel. Only the panel on screen holds a view.
+    its own in every panel. Only the panel on screen holds a view. A panel
+    shown again starts zoomed to the extents it was left with: every param bound
+    to scales whose selection held an interval starts with that interval as its
+    value, in the first embed the shell asks for after the panel is shown.
 
     A panel whose `spec` holds `datasets` has them written into a JSON block of
     their own, `<script type="application/json" id="data<i>">`, and left out of
@@ -2581,11 +2767,13 @@ def html_page(title: str, panels: list, render_js: str, local_params: tuple = ()
             }
         shell_panels.append(panel)
 
-    return (
-        _PAGE_TEMPLATE
-        .replace("__TITLE__", title)
-        .replace("__RENDER__", render_js)
-        .replace("__LOCAL_PARAMS__", json.dumps(list(local_params)))
-        .replace("__PANELS_JSON__", json.dumps(shell_panels))
-        .replace("__DATA__", "\n".join(blocks))
-    )
+    # The panels are JSON inside a <script> too, so every `<` is escaped the same
+    # way as in the data blocks.
+    values = {
+        "__TITLE__": escape(title),
+        "__RENDER__": render_js,
+        "__LOCAL_PARAMS__": json.dumps(list(local_params)),
+        "__PANELS_JSON__": json.dumps(shell_panels).replace("<", "\\u003c"),
+        "__DATA__": "\n".join(blocks),
+    }
+    return re.sub("|".join(values), lambda m: values[m.group(0)], _PAGE_TEMPLATE)

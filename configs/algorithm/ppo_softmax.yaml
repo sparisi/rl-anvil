@@ -36,7 +36,7 @@ agent:
       loss:
         id: nll_loss
       maxout_layers: 4
-      dropout_p: 0.1
+      dropout_p: 0.0
       bias: False
       device: ${device}
       hidden_size: 64

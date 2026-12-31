@@ -5,6 +5,7 @@ from omegaconf import DictConfig
 import torch
 from torch import nn
 
+import src.parameter
 import src.utils.torch_nn
 from src.utils.torch_nn import (
     FlattenBatch,
@@ -407,6 +408,9 @@ class DeepNetwork(FunctionApproximator, nn.Module):
     to eval mode.
     The bias of the output layer of `_action_head` is initialized to
     `output_bias`.
+    The learning rate of the optimizer is `lrate`, while `lrate_schedule` is a
+    multiplier to anneal (or increase) it after every environment step
+    (see src.parameter).
 
         >>> q_fun = DeepNetwork(
             state_shape=(9,),
@@ -415,6 +419,7 @@ class DeepNetwork(FunctionApproximator, nn.Module):
             normalization="LayerNorm",
             nonlinearity="ReLU",
             lrate=0.001,
+            lrate_schedule=DictConfig({"id": "Constant", "value": 1.0}),
             optimizer_id="Adam",
             bias=False,
             maxout_layers=4,
@@ -447,6 +452,7 @@ class DeepNetwork(FunctionApproximator, nn.Module):
         normalization: str,
         nonlinearity: str,
         lrate: float,
+        lrate_schedule: DictConfig,
         optimizer_id: str,
         bias: bool,
         maxout_layers: int,
@@ -466,6 +472,7 @@ class DeepNetwork(FunctionApproximator, nn.Module):
         self._output_bias = output_bias
         self._optimizer_id = optimizer_id
         self._lrate = lrate
+        self._lrate_schedule = getattr(src.parameter, lrate_schedule.id)(**lrate_schedule)
         self._hidden_size = hidden_size
         self._maxout_layers = maxout_layers
         self._bias = bias
@@ -528,6 +535,13 @@ class DeepNetwork(FunctionApproximator, nn.Module):
     def update(self, *args, **kwargs):
         pass
 
+    def post_step(self):
+        """
+        Step the schedule of the learning rate.
+        """
+
+        self._lrate_schedule.step()
+
     def reset(self, seed=None):
         # Currently, PyTorch does not support passing generator to init functions.
         # For example, you cannot do `nn.Linear(..., rng_generator)`.
@@ -543,6 +557,7 @@ class DeepNetwork(FunctionApproximator, nn.Module):
         self._build_body()
         self._build_head()
         self.reset_optimizer()
+        self._lrate_schedule.reset()
         self.eval()
 
     def _build_encoder(self):
@@ -618,6 +633,8 @@ class DeepNetwork(FunctionApproximator, nn.Module):
             gradient_norm = torch.nn.utils.clip_grad_norm_(
                 self.parameters(), self._max_grad_norm,
             ).item()
+        for group in self._optimizer.param_groups:
+            group["lr"] = self._lrate * self._lrate_schedule.value
         self._optimizer.step()
         return gradient_norm
 

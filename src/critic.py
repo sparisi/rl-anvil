@@ -5,7 +5,6 @@ from omegaconf import DictConfig
 import gymnasium
 
 import src.approximator
-import src.parameter
 
 
 class Critic(ABC):
@@ -46,7 +45,7 @@ class Critic(ABC):
 class NetworkCritic(Critic):
     """
     Generic class for critics with a neural network and a target network.
-    It defines basic hyperparameters (learning rate, Polyak coefficient, ...)
+    It defines basic hyperparameters (Polyak coefficient, ...)
     and functions (copy of the target network, ...).
     It also keeps visit counts that are updated by the data collection procedure.
     """
@@ -55,7 +54,6 @@ class NetworkCritic(Critic):
         self,
         obs_space: gymnasium.spaces.Box,
         act_space: gymnasium.spaces.Space,
-        lr: DictConfig,
         target_copy_frequency: int,
         tau: float,
         approximator: DictConfig,
@@ -66,7 +64,6 @@ class NetworkCritic(Critic):
         Args:
             obs_space (gymnasium.spaces.Box): observation space,
             act_space (gymnasium.spaces.Space): action space, Discrete or Box,
-            lr (DictConfig): configuration to initialize the learning rate,
             target_copy_frequency (int): after how many updates the target
                 network is updated (hard or Polyak copy of the network),
             tau (float): Polyak averaging coefficient,
@@ -74,7 +71,6 @@ class NetworkCritic(Critic):
             seed (int): seed to initialize the networks for reproducibility,
         """
 
-        self.lr = getattr(src.parameter, lr.id)(**lr)
         self.obs_shape = obs_space.shape
         self.act_space = act_space
         self.n_actions = getattr(act_space, "n", None)  # None for continuous actions
@@ -127,11 +123,11 @@ class NetworkCritic(Critic):
         n = obs.shape[0]
         if act is None:
             target = np.reshape(target, (n, -1))
-            weights = self.lr.value * np.reshape(weights, (n, -1))
+            weights = np.reshape(weights, (n, -1))
         else:
             act = np.reshape(act, n)
             target = np.reshape(target, n)
-            weights = self.lr.value * np.reshape(weights, n)
+            weights = np.reshape(weights, n)
         loss, gradient_norm, value = self.net.update(
             obs,
             act,
@@ -146,10 +142,9 @@ class NetworkCritic(Critic):
         }
 
     def post_step(self, *args, **kwargs):
-        self.lr.step()
+        self.net.post_step()
 
     def reset(self, seed=None):
-        self.lr.reset()
         self.net.reset(seed=seed)
         self.net_target.reset(seed=seed)
         self.target_copy_counter = 0
@@ -166,7 +161,6 @@ class NetworkCritic(Critic):
         self.target_copy_counter = source.target_copy_counter
         self.tau = source.tau
         self.n_updates = source.n_updates
-        self.lr.copy_from(source.lr)
         self.net.copy_from(source.net)
         self.net_target.copy_from(source.net_target)
 
@@ -484,7 +478,7 @@ class QNetwork(NetworkCritic):
         loss, gradient_norm, value = self.net.update(
             x,
             target=np.reshape(target, (n, 1)),
-            weights=self.lr.value * np.reshape(weights, (n, 1)),
+            weights=np.reshape(weights, (n, 1)),
         )
 
         return {

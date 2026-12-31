@@ -77,8 +77,8 @@ agent:
     # ------- clip_actor -------
     adv_lmbda:  # trace factor of the advantages (null → no advantages)
     # ------- importance sampling -------
-    rho_max:  # truncation of the importance ratios, used by vtrace_critic and clip_actor
-    c_max:  # truncation of the importance ratios of the traces, used by vtrace_critic and retrace_critic
+    rho_max:  # truncation of the importance ratios (null → ratios are 1, no importance sampling), used by vtrace_critic and clip_actor
+    c_max:  # truncation of the importance ratios of the traces (null → ratios are 1, no importance sampling), used by vtrace_critic and retrace_critic
 
   critic:
     id:  # QNetwork, VNetwork, Ensemble, or PessimisticEnsemble
@@ -89,14 +89,6 @@ agent:
     kappa:  # weight of the standard deviation of the members with ucb, used by Ensemble
     update_all:  # if True, every update trains all the members, otherwise one chosen at random, used by Ensemble
     # ------- NetworkCritic (all critics) -------
-    lr:  # learning rate scheduler
-      id: LinearDecay  # Constant (takes 'value' instead of the keys below), LinearDecay, or ExponentialDecay
-      init_value: 1.0
-      end_value: 1.0
-      rate: null
-      steps: ${experiment.training_steps}
-      constant_init_steps: ${experiment.warm_up}
-      constant_end_steps: ${experiment.cool_down}
     target_copy_frequency: 1  # after how many updates the target network is updated (hard or soft copy)
     tau: 0.001  # copy coefficient (1 = hard, <1 soft aka Polyak)
     approximator:  # network of the critic
@@ -114,6 +106,14 @@ agent:
       dropout_p: 0.1  # dropout probability
       max_grad_norm: 10.0  # to clip the gradient
       lrate: 0.01  # learning rate passed to the optimizer
+      lrate_schedule:  # scheduled multiplier of lrate
+        id: LinearDecay  # Constant (takes 'value' instead of the keys below), LinearDecay, or ExponentialDecay
+        init_value: 1.0
+        end_value: 1.0
+        rate: null
+        steps: ${experiment.training_steps}
+        constant_init_steps: ${experiment.warm_up}
+        constant_end_steps: ${experiment.cool_down}
 
   actor:
     id:  # Actor, NetworkActor

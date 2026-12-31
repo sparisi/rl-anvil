@@ -111,7 +111,7 @@ def retrace_target(
         c (np.array): truncated importance ratio of a_{t+1} between the target
             policy π and the behaviour policy μ,
             min(1, π(a_{t+1}|s_{t+1}) / μ(a_{t+1}|s_{t+1})), with shape
-            (batch size, sequence length - 1),
+            (batch size, sequence length - 1) (None for 1),
         gamma (float): discount factor,
         lmbda (float): eligibility trace factor,
     """
@@ -123,6 +123,7 @@ def retrace_target(
     if lmbda == 0.0 or T == 1:
         return target
 
+    c = np.ones_like(next_q) if c is None else c
     cut = np.logical_or(term, trunc)
 
     for t in range(T - 2, -1, -1):
@@ -229,9 +230,9 @@ class Algorithm:
 
     `UPDATE_KEYS` lists the keyword arguments that each update reads. The
     initialization raises a ValueError if a keyword argument that neither of
-    the two updates reads is set, i.e., it is not None, False, or its value in
-    `INHERITED_VALUES`. A parameter of a feature that is switched off, such as
-    `clip_eps` with `ratio_clip` False, raises no error.
+    the two updates reads is set, i.e., it is neither None nor False. A
+    parameter of a feature that is switched off, such as `clip_eps` with
+    `ratio_clip` False, raises no error.
 
     The initialization also raises a ValueError if clip_actor is used without
     `adv_lmbda` or with double_dqn_critic, which computes no advantages; if
@@ -253,16 +254,6 @@ class Algorithm:
         "clip_actor": ACTOR_KEYS | CLIP_KEYS | {"adv_lmbda", "rho_max"},
         "expected_actor": ACTOR_KEYS | CLIP_KEYS,
         "reparam_actor": ACTOR_KEYS,
-    }
-
-    # Values in configs/algorithm/default.yaml, which every algorithm inherits, of
-    # the keyword arguments that are neither None nor False there
-    INHERITED_VALUES = {
-        "critic_warm_up": 0,
-        "rho_max": 1.0,
-        "c_max": 1.0,
-        "alpha": 0.0,
-        "alpha_lrate": 0.001,
     }
 
     def __init__(
@@ -314,14 +305,15 @@ class Algorithm:
         unread = [
             f"{k}={v}"
             for k, v in kwargs.items()
-            if k not in read and v is not None and v is not False and v != self.INHERITED_VALUES.get(k)
+            if k not in read and v is not None and v is not False
         ]
         if unread:
             raise ValueError(
                 f"update_critic={update_critic} and update_actor={update_actor} do not read {', '.join(unread)}: "
-                "remove them, or set them to null, False or their value in configs/algorithm/default.yaml"
+                "remove them, or set them to null or False"
             )
-        assert self.target_entropy is None or self.alpha > 0.0, "target_entropy requires alpha > 0"
+        if update_actor is not None and self.target_entropy is not None:
+            assert self.alpha > 0.0, "target_entropy requires alpha > 0"
         continuous = critic.n_actions is None
         if update_actor == "clip_actor" and (update_critic == "double_dqn_critic" or self.adv_lmbda is None):
             raise ValueError("update_actor=clip_actor needs adv_lmbda and a critic update other than double_dqn_critic")
@@ -575,7 +567,10 @@ class Algorithm:
         Store in the batch the V-trace advantages `adv` with trace factor
         `adv_lmbda` of a V-critic if `adv_lmbda` is not None, then take one
         step on the critic toward the V-trace targets (Espeholt et al., 2018)
-        with trace factor `lmbda` of its target network.
+        with trace factor `lmbda` of its target network. The importance ratios
+        π / μ of the targets are truncated at `rho_max` for the TD errors and
+        at `c_max` for the traces, and are 1 (no importance sampling) where
+        `rho_max` or `c_max` is None.
 
         The trace factor of the advantages trades the variance of the policy
         gradient against the bias from the errors of the critic: with λ = 0 the
@@ -593,8 +588,8 @@ class Algorithm:
         """
 
         obs = batch["obs"]
-        rho = np.minimum(self.rho_max, batch["ratio"])
-        c = np.minimum(self.c_max, batch["ratio"])
+        rho = None if self.rho_max is None else np.minimum(self.rho_max, batch["ratio"])
+        c = None if self.c_max is None else np.minimum(self.c_max, batch["ratio"])
         value = self.critic(obs, target=True).squeeze(-1)
         next_value = self.critic(batch["next_obs"], target=True).squeeze(-1)
 
@@ -662,7 +657,9 @@ class Algorithm:
         Store in the batch the advantages `adv` of a Q-critic if `adv_lmbda` is
         not None, then take one step on the critic toward the soft Retrace
         targets (Munos et al., 2016) with trace factor `lmbda` and the entropy
-        bonus α · H(π(·|s)) (see `update`). The advantage of an executed action
+        bonus α · H(π(·|s)) (see `update`). The importance ratios π / μ of the
+        traces are truncated at `c_max`, and are 1 (no importance sampling)
+        with `c_max` None. The advantage of an executed action
         a is G(s, a) - α' · log π(a|s) - E_π[Q_α(s, a')], with
         α' = α / `actor.entropy_scale` and Q_α(s, a) = Q(s, a) - α' · log π(a|s),
         where G(s, a) is the Retrace target with trace factor `adv_lmbda`. The
@@ -674,7 +671,7 @@ class Algorithm:
         """
 
         act = batch["act"]
-        c = np.minimum(self.c_max, batch["ratio"][:, 1:])
+        c = None if self.c_max is None else np.minimum(self.c_max, batch["ratio"][:, 1:])
         alpha = self.alpha / self.actor.entropy_scale
 
         # The target network of each critic is fixed during the update, so its
@@ -752,10 +749,12 @@ class Algorithm:
 
         The proximal policy is the target network of the actor; with a Polyak
         coefficient below 1 it is an exponential moving average of the weights of
-        the actor (PPO-EWMA). The truncation at ρ‾ follows V-trace (Espeholt et
-        al., 2018). Without `ratio_clip`, the proximal policy is π itself: every
-        ratio r is 1, and the step follows the V-trace policy gradient, with the
-        advantages weighted by min(ρ‾, π / μ).
+        the actor (PPO-EWMA). The truncation at ρ‾ = `rho_max` follows V-trace
+        (Espeholt et al., 2018). With `rho_max` None there is no importance
+        sampling: the factor min(ρ‾, π_prox / μ) is 1. Without `ratio_clip`, the
+        proximal policy is π itself: every ratio r is 1, and the step follows
+        the V-trace policy gradient, with the advantages weighted by
+        min(ρ‾, π / μ).
 
         The advantages are first passed through `normalize_adv`, and the clip,
         the samples and the statistics use its output.
@@ -786,10 +785,12 @@ class Algorithm:
             clipped = self.ratio_clipped(adv, log_ratio)
 
         # Off-policy correction of the decoupled objective (Hilton et al., 2022):
-        # π_prox / μ truncated at ρ‾ as in V-trace, computed from log-probabilities.
-        # Clipped transitions get weight zero, and they and the transitions with
-        # A = 0 get ratio zero.
-        beta = np.exp(np.minimum(np.log(self.rho_max), log_pi_prox_act - log_mu))
+        # π_prox / μ truncated at ρ‾ as in V-trace, computed from log-probabilities,
+        # or 1 without importance sampling. Clipped transitions get weight zero,
+        # and they and the transitions with A = 0 get ratio zero.
+        beta = 1.0
+        if self.rho_max is not None:
+            beta = np.exp(np.minimum(np.log(self.rho_max), log_pi_prox_act - log_mu))
         weights = np.where(clipped, 0.0, state_weights * beta)
         kept = np.logical_not(np.logical_or(clipped, adv == 0.0))
         prox_ratio_act = np.exp(np.where(kept, log_ratio, -np.inf))

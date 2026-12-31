@@ -271,12 +271,12 @@ def cgroup_memory():
 def job_config_id(hp_overrides, extra=(), defaults=()):
     """The config_id of the configuration a job will run, before submitting it.
 
-    `hp_overrides` must hold every override that reaches the config: the swept
-    keys, `environment` and `algorithm` included, and anything the submission
-    script pins on top, such as the device. `defaults` holds raw
-    override strings placed before them and `extra` raw override strings
-    appended after them, in the same order as on the command line, so
-    `hp_overrides` take precedence over `defaults` and `extra` over both.
+    `hp_overrides` must hold every override that changes the config_id: the
+    swept keys, `environment` and `algorithm` included, and anything the
+    submission script pins on top. `defaults` holds raw override strings placed
+    before them and `extra` raw override strings appended after them, in the
+    same order as on the command line, so `hp_overrides` take precedence over
+    `defaults` and `extra` over both.
     Leaving one out would name a different configuration than the one main.py
     writes to disk.
     """

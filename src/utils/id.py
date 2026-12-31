@@ -35,6 +35,8 @@ DROPPED_CFG_KEYS = (
     "tuned",
     "experiment.rng_seed",
     "device",
+    "agent.critic.approximator.device",
+    "agent.actor.pi.device",
 )
 
 # The columns of the results table that hold a run's seed and its config ID.
@@ -245,10 +247,10 @@ def compose_cfg(overrides=(), config_name: str = "default") -> DictConfig:
     `overrides`.
 
     For example
-        compose_cfg(("environment=gymnasium/lunar_lander", "++agent.critic.lr=0.001"))
+        compose_cfg(("environment=gymnasium/lunar_lander", "++agent.critic.approximator.lrate=0.001"))
 
     returns the DictConfig resulting from running
-        python main.py environment=gymnasium/lunar_lander ++agent.critic.lr=0.001
+        python main.py environment=gymnasium/lunar_lander ++agent.critic.approximator.lrate=0.001
 
     and compose_cfg(config_name="environment/gymnasium/lunar_lander") composes
     that file and its `defaults:` list alone, without configs/default.yaml.

@@ -13,12 +13,11 @@ With neither, the script ends without writing anything.
                     another environment is skipped in that one. A directory is a
                     set of plot configs, and every one not marked `# skip` is read.
 
-Every configuration is composed through Hydra with the overrides
-submit_jobs_slurm.py adds to every run (the top-level `device`, set by --cuda)
-and the ones given with --with. Each distinct list of overrides is composed
-once. A configuration that both sources declare composes to the same
-config_id, and is checked and reported once. So is a configuration that several
-sweeps of a directory declare.
+Every configuration is composed through Hydra with the overrides given with
+--with. Each distinct list of overrides is composed once. A configuration that
+both sources declare composes to the same config_id, and is checked and
+reported once. So is a configuration that several sweeps of a directory
+declare.
 
 The runs in the data directory are the directories holding a cfg.yaml, at any
 depth. A configuration matches a run when the two agree on every key, with the
@@ -201,11 +200,6 @@ if __name__ == "__main__":
              "of a plot config's ignored_cfg_keys. A key also exempts its sub-keys.",
     )
     parser.add_argument(
-        "--cuda",
-        action="store_true",
-        help="Compose every configuration with the device set to cuda.",
-    )
-    parser.add_argument(
         "--with",
         dest="extra",
         nargs="+",
@@ -227,8 +221,6 @@ if __name__ == "__main__":
 
     if not os.path.isdir(args.folder):
         raise SystemExit(f"Data directory not found: {args.folder}")
-
-    device = "cuda" if args.cuda else "cpu"
 
     # Read before the runs, so a sweep that does not exist stops the script at once.
     sweeps = sweep_files(args.sweep) if args.sweep else []
@@ -274,10 +266,9 @@ if __name__ == "__main__":
                         if named is None or split_config_label(value_str(named))[0] == env:
                             declared.append((launch_overrides({"environment": env}, dict(selector)), f"plot {name}", ignore))
 
-        # The Hydra overrides of each configuration, with the device override
-        # submit_jobs_slurm.submit_jobs adds to every run and the --with ones.
+        # The Hydra overrides of each configuration, followed by the --with ones.
         declared = [
-            (tuple(format_override(k, v) for k, v in {**hp, "device": device}.items()) + tuple(args.extra), hp, source, ignore)
+            (tuple(format_override(k, v) for k, v in hp.items()) + tuple(args.extra), hp, source, ignore)
             for hp, source, ignore in declared
         ]
         unique = list(dict.fromkeys(overrides for overrides, *_ in declared))

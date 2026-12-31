@@ -77,5 +77,23 @@ config_sweep:
       - False
       - True
     agent.algorithm.target_entropy:
-      - null
       - -1.0
+
+  - environment:
+      - gymnasium/lunar_lander_continuous
+      - mujoco/reacher
+      - mujoco/half_cheetah
+    algorithm:
+      - sac_gaussian
+    agent.actor.distribution.tanh_action:
+      - False
+      - True
+    agent.actor.pi.dropout_p:
+      - 0.0
+    agent.algorithm.normalize_advantages:
+      - False
+      - True
+    agent.algorithm.target_entropy:
+      - null
+    agent.algorithm.alpha:
+      - 0.2

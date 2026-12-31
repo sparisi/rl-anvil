@@ -136,10 +136,10 @@ class Actor:
         return {}
 
     def post_update(self, *args, **kwargs):
-        self._distribution.step()
+        pass
 
     def post_step(self, *args, **kwargs):
-        pass
+        self._distribution.step()
 
     def reset(self, seed=None):
         self.t = 0
@@ -282,7 +282,7 @@ class NetworkActor(Actor):
 
     def post_update(self, *args, **kwargs):
         """
-        Step the parameters of the distribution and update the target network.
+        Update the target network.
         """
 
         Actor.post_update(self)
@@ -290,6 +290,10 @@ class NetworkActor(Actor):
         if self.target_copy_counter % self.target_copy_frequency == 0:
             self.target_copy_counter = 0
             self._pi_target.copy_from(self._pi, self.tau)
+
+    def post_step(self, *args, **kwargs):
+        Actor.post_step(self)
+        self._pi.post_step()
 
     def reset(self, seed=None):
         Actor.reset(self, seed=seed)

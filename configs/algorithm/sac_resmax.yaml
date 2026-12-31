@@ -12,12 +12,18 @@ agent:
     dual_clip: 3.0
     ratio_clip: False
     normalize_advantages: False
+    c_max: 1.0
     critic_warm_up: 1000
     alpha: 0.2
     target_entropy: null
     alpha_lrate: 0.001
+    adv_lmbda: null
+  critic:
+    id: QNetwork
   actor:
     id: NetworkActor
+    target_copy_frequency: 1
+    tau: 0.001
     distribution:
       id: Resmax
       eps:
@@ -41,4 +47,7 @@ agent:
       hidden_size: 64
       max_grad_norm: 1
       lrate: 0.001
+      lrate_schedule:
+        id: Constant
+        value: 1.0
       encoder: ${oc.select:encoder,null}

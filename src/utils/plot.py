@@ -2555,15 +2555,15 @@ __DATA__
   }
 
   // The extents `view` is zoomed to: for each param named in `names` whose
-  // selection holds an interval, its extent on every channel it selects.
+  // signal holds an interval, its extent on every field it selects.
   function zoomOf(view, names) {
     const zoom = {};
     names.forEach(name => {
       try {
-        const tuple = view.data(name + '_store')[0];
-        if (!tuple) { return; }
-        zoom[name] = {};
-        tuple.fields.forEach((f, k) => { zoom[name][f.channel] = tuple.values[k]; });
+        const value = view.signal(name) || {};
+        Object.keys(value).forEach(field => {
+          if (value[field]) { (zoom[name] = zoom[name] || {})[field] = value[field]; }
+        });
       } catch (e) {}
     });
     return zoom;
@@ -2576,11 +2576,11 @@ __DATA__
   // back undefined. The spec is copied when the embed is asked for, so an embed
   // still waiting when its panel is left keeps the rows it was asked with.
   //
-  // The first embed asked after a panel is shown starts zoomed to the extents
-  // in `zooms` that the panel was left with: the spec is copied without its rows,
-  // and every param bound to scales that `zooms` names starts with its extents
-  // as its value. `scaleNames` holds the names of the params bound to scales in
-  // the spec each panel's view was embedded from.
+  // The first embed asked after a panel is shown is zoomed to the extents in
+  // `zooms` that the panel was left with: once the view is embedded, every
+  // extent is set on the signal `<param>_<field>`, which the zoom of the view
+  // follows, and the view is run. `scaleNames` holds the names of the params
+  // bound to scales in the spec each panel's view was embedded from.
   //
   // `embeds` holds the vega-embed result of each panel's view. A view is
   // released through its result's finalize, which also removes the listeners
@@ -2593,14 +2593,9 @@ __DATA__
   const scaleNames = [];
   let zoomed = null;
   function embedInto(i, spec) {
-    let asked = Object.assign({}, spec);
+    const asked = Object.assign({}, spec);
     const zoom = zoomed === i ? zooms[i] : null;
     zoomed = null;
-    if (zoom && Object.keys(zoom).length) {
-      asked = JSON.parse(JSON.stringify(Object.assign({}, spec, {datasets: undefined})));
-      if (spec.datasets) { asked.datasets = spec.datasets; }
-      scaleParams(asked).forEach(p => { if (p.name in zoom) { p.value = zoom[p.name]; } });
-    }
     const names = scaleParams(asked).map(p => p.name);
     const run = (embedding[i] || Promise.resolve()).then(() => {
       if (embeds[i]) { embeds[i].finalize(); embeds[i] = null; views[i] = null; }
@@ -2617,6 +2612,12 @@ __DATA__
           }
           embeds[i] = result;
           scaleNames[i] = names;
+          if (zoom) {
+            Object.keys(zoom).forEach(name => Object.keys(zoom[name]).forEach(field => {
+              try { result.view.signal(name + '_' + field, zoom[name][field]); } catch (e) {}
+            }));
+            result.view.run();
+          }
           return (views[i] = result.view);
         })
         .catch(err => { showError(i, err); });
@@ -2732,9 +2733,9 @@ def html_page(title: str, panels: list, render_js: str, local_params: tuple = ()
     was last changed to in a panel, and it overrides the panel's own when the
     panel's input accepts it. A param named in `local_params` keeps a value of
     its own in every panel. Only the panel on screen holds a view. A panel
-    shown again starts zoomed to the extents it was left with: every param bound
-    to scales whose selection held an interval starts with that interval as its
-    value, in the first embed the shell asks for after the panel is shown.
+    shown again is zoomed to the extents it was left with: the interval of every
+    param bound to scales is read when the panel is left, and set on the view of
+    the first embed the shell asks for after the panel is shown.
 
     A panel whose `spec` holds `datasets` has them written into a JSON block of
     their own, `<script type="application/json" id="data<i>">`, and left out of

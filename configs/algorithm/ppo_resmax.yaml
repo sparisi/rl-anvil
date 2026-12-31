@@ -23,6 +23,8 @@ agent:
     id: VNetwork
   actor:
     id: NetworkActor
+    target_copy_frequency: 1
+    tau: 0.001
     distribution:
       id: Resmax
       eps:
@@ -46,4 +48,7 @@ agent:
       hidden_size: 64
       max_grad_norm: 1
       lrate: 0.001
+      lrate_schedule:
+        id: Constant
+        value: 1.0
       encoder: ${oc.select:encoder,null}

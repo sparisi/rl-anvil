@@ -5,6 +5,11 @@ defaults:
   - _self_
 
 agent:
+  algorithm:
+    update_critic: double_dqn_critic
+    update_actor: null
+  critic:
+    id: QNetwork
   actor:
     id: Actor
     distribution:

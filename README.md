@@ -166,9 +166,10 @@ Note that Hydra writes its `outputs/` and `multirun/` folders under `$SCRATCH`, 
 See [Installation](#installation) for how to set it.
 
 > The defaults favor sample efficiency over wall-clock time: the critic is updated at
-every environment step (`experiment.update_frequency: 1`), over sequences of 8
-transitions for TD(λ), and the target network is soft-copied after every update. Raise
-`experiment.update_frequency` to trade sample efficiency for speed.
+every environment step (`experiment.update_frequency: 1`) with TD(λ) (i.e., over
+sequences of transitions instead of one-step transitions), and the target network is
+soft-copied after every update. Raise `experiment.update_frequency` to trade sample
+efficiency for speed.
 
 Hydra composes the configuration from the `defaults` list of
 [`configs/default.yaml`](configs/default.yaml), in this order: `algorithm`,

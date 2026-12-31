@@ -9,12 +9,18 @@ agent:
     update_critic: retrace_critic
     update_actor: reparam_actor
     normalize_advantages: False
+    c_max: 1.0
     critic_warm_up: 1000
     alpha: 1.0
     target_entropy: -1.0
     alpha_lrate: 0.001
+    adv_lmbda: null
+  critic:
+    id: QNetwork
   actor:
     id: NetworkActor
+    target_copy_frequency: 1
+    tau: 0.001
     distribution:
       id: Gaussian
       n_expectation: 1
@@ -33,4 +39,7 @@ agent:
       hidden_size: 64
       max_grad_norm: 1
       lrate: 0.001
+      lrate_schedule:
+        id: Constant
+        value: 1.0
       encoder: ${oc.select:encoder,null}

@@ -179,7 +179,7 @@ def format_override(key, value):
     """Render one Hydra override as a single argv token.
 
     Keys in config_groups() are rendered bare (`environment=gymnasium/lunar_lander`),
-    everything else as a forced override (`++agent.critic.lr=0.1`).
+    everything else as a forced override (`++agent.critic.approximator.lrate=0.1`).
 
     Hydra's override grammar reads a bare `None` as the string "None", not
     OmegaConf 'null' (that is then parsed to None). List values are rendered
@@ -187,7 +187,8 @@ def format_override(key, value):
     reads it back as the same string, so "10", "null" or "true" stay strings,
     and is single-quoted otherwise (_quote). A dict value raises a ValueError.
     A sweep value cannot be an interpolation: '${' is escaped, so a value such
-    as "${agent.critic.lr}" reaches the config as that literal string.
+    as "${agent.critic.approximator.lrate}" reaches the config as that literal
+    string.
 
     A null renders as `null` and reaches cfg.yaml as None. By the time the
     analysis side reads that back it is indistinguishable from a key the run

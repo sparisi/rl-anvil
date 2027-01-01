@@ -409,9 +409,9 @@ class DeepNetwork(FunctionApproximator, nn.Module):
     The bias of the output layer of `_action_head` is initialized to
     `output_bias`.
     The learning rate of the optimizer is `lrate`, while `lrate_schedule` is a
-    multiplier to anneal (or increase) it after every environment step
+    multiplier to anneal (or increase) it with every `post_step` call
     (see src.parameter).
-
+    
         >>> q_fun = DeepNetwork(
             state_shape=(9,),
             n_act=4,
@@ -536,10 +536,6 @@ class DeepNetwork(FunctionApproximator, nn.Module):
         pass
 
     def post_step(self):
-        """
-        Step the schedule of the learning rate.
-        """
-
         self._lrate_schedule.step()
 
     def reset(self, seed=None):

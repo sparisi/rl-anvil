@@ -239,40 +239,23 @@ class NetworkActor(Actor):
             "policy_grad_norm": gradient_norm,
         }
 
-    def update(
-        self,
-        obs,
-        act,
-        ratio,
-        advantage,
-        weight=None,
-        loss_fn=None,
-        loss_fn_weights=1.0,
-        rng_generator=None,
-        **kwargs,
-    ):
+    def update(self, obs, act, weights, entropy_weights=None, rng_generator=None, **kwargs):
         """
         Take one step on the network and return the mean loss and the gradient
-        norm. Every sample is weighted by the product of the importance
-        sampling ratio, the advantage, and the optional weight. With `loss_fn`,
-        the loss of every sample also has the term `loss_fn` of an action drawn
-        by reparameterization with the noise of `rng_generator`, weighted by
-        `loss_fn_weights`. See PolicyNetwork.update for more details.
+        norm. The log-probability of every action in `act` is weighted by its
+        entry of `weights`. With `act` None, `weights` has one entry per action
+        of every state. With `entropy_weights`, the entropy of the policy at
+        every state is also weighted by its entry. `rng_generator` is the
+        generator for the actions that the step draws, if any. See
+        PolicyNetwork.update for more details.
         """
 
-        weighted_advantage = advantage if weight is None else advantage * weight
-        weights = weighted_advantage * ratio
-        eps = None
-        if loss_fn is not None:
-            eps = rng_generator.standard_normal((len(obs), *self._critic.act_space.shape))
-            loss_fn_weights = np.broadcast_to(loss_fn_weights, len(obs)).astype(np.float32)
         loss, gradient_norm, _ = self._pi.update(
             obs,
             target=act,
             weights=weights,
-            loss_fn=loss_fn,
-            loss_fn_weights=loss_fn_weights,
-            eps=eps,
+            entropy_weights=entropy_weights,
+            rng_generator=rng_generator,
         )
 
         return {

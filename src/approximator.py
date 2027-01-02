@@ -869,27 +869,38 @@ class PolicyNetwork(DeepNetwork):
         state,
         target=None,
         weights=1.0,
-        loss_fn=None,
-        loss_fn_weights=1.0,
-        eps=None,
+        entropy_weights=None,
+        rng_generator=None,
         **kwargs,
     ):
         """
         Take one step on the mean over the samples of the loss named by
-        `loss.id`, with targets `target` and weights `weights`. With `loss_fn`,
-        the loss of every sample also has the term v · loss_fn(a', log π(a'|s)),
-        with v its entry of `loss_fn_weights` and a' an action drawn by
-        reparameterization with the noise `eps` (see `reparam_update`). Return
-        the loss of every sample, the gradient norm and the outputs.
+        `loss.id`, with targets `target` and weights `weights`. With `target`
+        None, the weights are those of all the actions of every state, and the
+        loss of a state is the sum of the losses of its actions. With
+        `entropy_weights`, the loss of every sample also has the term
+        -v · H(π(·|s)), with v its entry of `entropy_weights` and H the entropy
+        -E_π[log π(a|s)], computed by the `expectation` of the distribution
+        with the generator `rng_generator`. Return the loss of every sample,
+        the gradient norm and the outputs.
         """
 
         self.train()
         outputs = self(state, with_gradient=True)
         log_p = self._distribution.log_prob(outputs, target, with_gradient=True)
         weights = torch.asarray(weights, device=self.device, dtype=log_p.dtype).expand_as(log_p)
-        loss = self._loss(outputs, torch.as_tensor(target, device=self.device), log_p, weights)
-        if loss_fn is not None:
-            loss = loss + self._reparam_loss(outputs, eps, loss_fn, loss_fn_weights)
+        loss = self._loss(outputs, target, log_p, weights)
+        if target is None:
+            loss = loss.sum(-1)
+        if entropy_weights is not None:
+            entropy = -self._distribution.expectation(
+                outputs,
+                lambda act, log_p: log_p,
+                rng_generator,
+                with_gradient=True,
+            )
+            entropy_weights = torch.asarray(entropy_weights, device=self.device, dtype=loss.dtype)
+            loss = loss - entropy_weights * entropy
         gradient_norm = self._step(loss.mean())
         self.eval()
         return loss.detach().cpu().numpy(), gradient_norm, outputs.detach().cpu().numpy()

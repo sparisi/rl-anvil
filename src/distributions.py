@@ -2,8 +2,8 @@
 Distributions over actions, parameterized by the values x of a state, whose
 last dimension holds the parameters of one state. All methods are vectorized
 over the leading dimensions of x and return np.arrays, except `rsample`, which
-returns tensors, and `log_prob` with `with_gradient`, which returns tensors
-differentiable in x.
+returns tensors, and `log_prob` and `expectation` with `with_gradient`, which
+return tensors differentiable in x.
 
 The expectation E_π[fn(a, log π(a))] of a function fn is computed by
 `expectation`, exactly over all the actions or estimated from drawn actions,
@@ -38,10 +38,12 @@ class Distribution(ABC):
         """
 
     @abstractmethod
-    def expectation(self, x, fn, rng_generator):
+    def expectation(self, x, fn, rng_generator, with_gradient=False):
         """
         Return E_π[fn(a, log π(a))], where fn(act, log_p) maps actions and their
-        log-probabilities log_p (np.arrays) to values.
+        log-probabilities log_p (np.arrays) to values. With `with_gradient`,
+        fn maps tensors to tensors, and the expectation is a tensor
+        differentiable in x.
         """
 
     def rsample(self, x, eps):
@@ -119,8 +121,12 @@ class Categorical(Distribution):
             raise ValueError(f"{type(self).__name__} needs a Discrete action space, got {type(act_space).__name__}.")
         return np.log(act_space.n)
 
-    def expectation(self, x, fn, rng_generator):
-        log_p = self._log_probs(x).numpy()
+    def expectation(self, x, fn, rng_generator, with_gradient=False):
+        log_p = self._log_probs(x)
+        if with_gradient:
+            p = log_p.exp()
+            return torch.where(p > 0.0, p * fn(None, log_p), 0.0).sum(-1)
+        log_p = log_p.numpy()
         p = np.exp(log_p)
         with np.errstate(invalid="ignore"):
             values = p * fn(None, log_p)
@@ -341,11 +347,13 @@ class Gaussian(Distribution):
     def entropy_scale(self, act_space):
         return 1.0
 
-    def expectation(self, x, fn, rng_generator):
+    def expectation(self, x, fn, rng_generator, with_gradient=False):
         mean, _ = self._mean_log_std(x)
         eps = rng_generator.standard_normal((self.n_expectation, *mean.shape))
-        act = self.rsample(x, eps).numpy()
-        return fn(act, self.log_prob(x, act, eps=eps)).mean(0)
+        act = self.rsample(x, eps)
+        if not with_gradient:
+            act = act.numpy()
+        return fn(act, self.log_prob(x, act, with_gradient=with_gradient, eps=eps)).mean(0)
 
     def _mean_log_std(self, x):
         x = torch.as_tensor(x)

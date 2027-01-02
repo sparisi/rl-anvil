@@ -7,7 +7,7 @@ from src.utils.misc import random_argmax
 from src.utils.running_stats import RunningStandardization
 
 # Upper bound of the entropy coefficient α tuned by `target_entropy`. It keeps
-# the α-scaled entropy samples of the actor within float32 range.
+# the α-scaled entropy terms of the actor within float32 range.
 ALPHA_MAX = 1e6
 
 
@@ -223,10 +223,8 @@ class Algorithm:
     `entropy_scale`; and `stats(obs)`. The entropy terms are
     α · log π(a|s) / `entropy_scale`. double_dqn_critic and expected_actor read
     the values or log-probabilities of all actions, which only distributions
-    over discrete actions have. reparam_actor, and clip_actor with
-    vtrace_critic, `alpha` > 0 and continuous actions, need a distribution with
-    reparameterized sampling (see NetworkActor.reparam_update and
-    NetworkActor.update).
+    over discrete actions have. reparam_actor needs a distribution with
+    reparameterized sampling (see NetworkActor.reparam_update).
 
     `UPDATE_KEYS` lists the keyword arguments that each update reads. The
     initialization raises a ValueError if a keyword argument that neither of
@@ -434,32 +432,6 @@ class Algorithm:
         """
 
         return [batch[k].reshape(-1, *batch[k].shape[2:]) for k in keys]
-
-    def _add_entropy_samples(self, obs, act, ratio, adv, weights, state_weights):
-        """
-        Return the samples of a step on a discrete actor, one per state in
-        `obs`, followed by the samples of the entropy gradient: one sample per
-        action with ratio π(a|s), advantage
-        -α · (log π(a|s) - Σ_a π(a|s) · log π(a|s)) / `actor.entropy_scale`, and
-        the weight of its state in `state_weights`. All weights are scaled by
-        the ratio of the total number of samples to the number of states, so
-        that the mean loss sums the policy gradient and the entropy gradient of
-        each state.
-        """
-
-        log_probs = self.actor.log_prob(obs, None)
-        prob = np.exp(log_probs)
-        n, n_actions = log_probs.shape
-        state_entropy = -(prob * log_probs).sum(-1, keepdims=True)
-        ent_adv = -self.alpha / self.actor.entropy_scale * (log_probs + state_entropy)
-        total = n + n * n_actions
-        return (
-            np.concatenate([obs, np.repeat(obs, n_actions, axis=0)]),
-            np.concatenate([act, np.tile(np.arange(n_actions), n)]),
-            np.concatenate([ratio, prob.reshape(-1)]),
-            np.concatenate([adv, ent_adv.reshape(-1)]),
-            np.concatenate([weights, np.repeat(state_weights, n_actions)]) * total / n,
-        )
 
     def update(self, replay_memory, rng_generator=None, **kwargs):
         """
@@ -738,9 +710,9 @@ class Algorithm:
     def clip_actor(self, batch, rng_generator):
         """
         Take one step on the actor with the decoupled PPO gradient of the
-        advantages `adv` of the batch: the ratios of the samples are the ratios
-        π / π_prox of the executed actions, and their weights are the
-        prioritized-replay weights times min(ρ‾, π_prox / μ). Weights are zero
+        advantages `adv` of the batch: every executed action is weighted by its
+        advantage times its ratio π / π_prox times its weight, the
+        prioritized-replay weight times min(ρ‾, π_prox / μ). Weights are zero
         where the clip is active, and ratios are zero there and where A = 0. The
         clip is evaluated on log-ratios. The advantages are stored by
         vtrace_critic or retrace_critic when `lmbda_actor` is set (see the
@@ -762,15 +734,12 @@ class Algorithm:
         min(ρ‾, π / μ).
 
         The advantages are first passed through `normalize_adv`, and the clip,
-        the samples and the statistics use its output.
+        the step and the statistics use its output.
 
         The Retrace advantages contain the entropy bonus. With the V-trace
         critic and `alpha` > 0, the step also includes the gradient of the
-        entropy of every state, weighted by its prioritized-replay weight: with
-        discrete actions, from one more sample per action (see
-        `_add_entropy_samples`), and with continuous actions, from the loss term
-        α · log π(a|s) with a drawn from π by reparameterization, as in
-        `reparam_actor` (see NetworkActor.update).
+        entropy of every state, weighted by α / `actor.entropy_scale` times its
+        prioritized-replay weight (see NetworkActor.update).
         """
 
         obs, act, adv, log_pi_act, log_mu, state_weights = self._flatten(
@@ -811,19 +780,15 @@ class Algorithm:
             "adv_abs_mean": np.abs(adv).mean(),
         }
 
-        samples = (obs, act, prox_ratio_act, adv, weights)
-        loss_fn = None
+        entropy_weights = None
         if self.alpha > 0.0 and self._update_critic == self.vtrace_critic:
-            if self.critic.n_actions is None:
-                def loss_fn(act, log_p):
-                    return self.alpha * log_p
-            else:
-                samples = self._add_entropy_samples(*samples, state_weights)
+            entropy_weights = self.alpha / self.actor.entropy_scale * state_weights
 
         return stats | self.actor.update(
-            *samples,
-            loss_fn=loss_fn,
-            loss_fn_weights=state_weights,
+            obs,
+            act,
+            adv * weights * prox_ratio_act,
+            entropy_weights=entropy_weights,
             rng_generator=rng_generator,
         )
 
@@ -833,8 +798,8 @@ class Algorithm:
         Σ_a π(a|s) · A(s, a), with the soft advantages
         Q_α(s, a) - Σ_a π(a|s) · Q_α(s, a),
         Q_α(s, a) = Q(s, a) - α · log π(a|s) / `actor.entropy_scale`, of all
-        actions of a Q critic: one sample per action, with ratio
-        n_actions · π(a|s) and the prioritized-replay weight of its state.
+        actions of a Q critic: every action is weighted by π(a|s) · A(s, a)
+        times the prioritized-replay weight of its state.
         Discrete actions only. The advantages come from the critic for all the
         actions, so the advantages `adv` of the batch are not read (see the
         class). They are passed through `normalize_adv` with their
@@ -848,14 +813,13 @@ class Algorithm:
             Σ_a π_prox(a|s) · min(r_a · A, clip(r_a, 1 - ε, 1 + ε) · A),   r_a = π(a|s) / π_prox(a|s)
 
         Weights are zero where the clip is active. The clip uses the output of
-        `normalize_adv`. The statistics include the fraction of the samples that
+        `normalize_adv`. The statistics include the fraction of the actions that
         the clip sets to zero.
         """
 
         obs, weights = self._flatten(batch, "obs", "weights")
         log_probs = self.actor.log_prob(obs, None)
         prob = np.exp(log_probs)
-        n, n_actions = log_probs.shape
         q = self.critic(obs) - self.alpha * log_probs / self.actor.entropy_scale
         adv = self.normalize_adv(q - (prob * q).sum(-1, keepdims=True), prob=prob)
         clipped = np.zeros_like(adv, dtype=bool)
@@ -863,11 +827,9 @@ class Algorithm:
             clipped = self.ratio_clipped(adv, log_probs - self.actor.log_prob(obs, None, target=True))
 
         return {"clip_frac": clipped.mean()} | self.actor.update(
-            np.repeat(obs, n_actions, axis=0),
-            np.tile(np.arange(n_actions), n),
-            n_actions * prob.reshape(-1),
-            adv.reshape(-1),
-            np.where(clipped, 0.0, weights[:, None]).reshape(-1),
+            obs,
+            None,
+            adv * np.where(clipped, 0.0, weights[:, None]) * prob,
         )
 
     def reparam_actor(self, batch, rng_generator):

@@ -191,19 +191,19 @@ class Algorithm:
     as attributes that parametrize them.
 
     Available critic updates: double_dqn_critic, vtrace_critic, retrace_critic.
-    Each trains the critic toward its targets with trace factor `lmbda`.
+    Each trains the critic toward its targets with trace factor `lmbda_critic`.
     Available actor updates: clip_actor (as in PPO), expected_actor (as in SAC
     with discrete actions), reparam_actor (as in SAC with continuous actions).
     If None, no update is performed.
 
-    With `adv_lmbda` set, vtrace_critic and retrace_critic also store in the
+    With `lmbda_actor` set, vtrace_critic and retrace_critic also store in the
     batch the advantages `adv` of the executed actions: the V-trace or Retrace
-    target with trace factor `adv_lmbda` minus the baseline, computed from the
+    target with trace factor `lmbda_actor` minus the baseline, computed from the
     critic before its step, since the actor step follows the critic step. With
-    `adv_lmbda` None, they skip them. `lmbda` and `adv_lmbda` are the trace
-    factors of two different estimates: the target the critic is trained
+    `lmbda_actor` None, they skip them. `lmbda_critic` and `lmbda_actor` are the
+    trace factors of two different estimates: the target the critic is trained
     toward, and the advantage of the executed action. Only clip_actor reads
-    the advantages, so it needs `adv_lmbda`: it takes a score-function step
+    the advantages, so it needs `lmbda_actor`: it takes a score-function step
     on the executed actions, weighted by their advantages and importance
     ratios. expected_actor and reparam_actor do not read them: they improve π
     against the critic, maximizing E_{a∼π}[Q(s, a) - α · log π(a|s)] at every
@@ -235,7 +235,7 @@ class Algorithm:
     `ratio_clip` False, raises no error.
 
     The initialization also raises a ValueError if clip_actor is used without
-    `adv_lmbda` or with double_dqn_critic, which computes no advantages; if
+    `lmbda_actor` or with double_dqn_critic, which computes no advantages; if
     expected_actor is used with vtrace_critic, whose V-critic has no values of
     the actions, or with continuous actions; and if reparam_actor is used
     without retrace_critic or with discrete actions.
@@ -251,7 +251,7 @@ class Algorithm:
         "double_dqn_critic": set(),
         "vtrace_critic": {"rho_max", "c_max"},
         "retrace_critic": {"c_max", "alpha"},
-        "clip_actor": ACTOR_KEYS | CLIP_KEYS | {"adv_lmbda", "rho_max"},
+        "clip_actor": ACTOR_KEYS | CLIP_KEYS | {"lmbda_actor", "rho_max"},
         "expected_actor": ACTOR_KEYS | CLIP_KEYS,
         "reparam_actor": ACTOR_KEYS,
     }
@@ -261,7 +261,7 @@ class Algorithm:
         actor: Actor,
         critic: Critic,
         gamma: float,
-        lmbda: float,
+        lmbda_critic: float,
         clip_reward: bool,
         normalize_observation: bool,
         batch_size: int,
@@ -275,7 +275,7 @@ class Algorithm:
             actor (Actor): the actor,
             critic (Critic): the critic,
             gamma (float): discount factor,
-            lmbda (float): trace factor of the targets of the critic,
+            lmbda_critic (float): trace factor of the targets of the critic,
             clip_reward (bool): if True, rewards are clipped in [-1, 1],
             normalize_observation (bool): if True, observations are normalized
                 using their running mean and standard deviation,
@@ -292,7 +292,7 @@ class Algorithm:
         self.actor = actor
         self.critic = critic
         self.gamma = gamma
-        self.lmbda = lmbda
+        self.lmbda_critic = lmbda_critic
         self.clip_reward = clip_reward
         self.normalize_observation = normalize_observation
         self.running_obs = RunningStandardization(critic.obs_shape)
@@ -315,8 +315,8 @@ class Algorithm:
         if update_actor is not None and self.target_entropy is not None:
             assert self.alpha > 0.0, "target_entropy requires alpha > 0"
         continuous = critic.n_actions is None
-        if update_actor == "clip_actor" and (update_critic == "double_dqn_critic" or self.adv_lmbda is None):
-            raise ValueError("update_actor=clip_actor needs adv_lmbda and a critic update other than double_dqn_critic")
+        if update_actor == "clip_actor" and (update_critic == "double_dqn_critic" or self.lmbda_actor is None):
+            raise ValueError("update_actor=clip_actor needs lmbda_actor and a critic update other than double_dqn_critic")
         if update_actor == "expected_actor" and (update_critic == "vtrace_critic" or continuous):
             raise ValueError("update_actor=expected_actor needs a Q-critic (not vtrace_critic) and discrete actions")
         if update_actor == "reparam_actor" and (update_critic != "retrace_critic" or not continuous):
@@ -404,7 +404,10 @@ class Algorithm:
         """
         Return a batch of sequences, with the observations normalized and the
         rewards clipped if enabled. `weights` holds the prioritized-replay
-        weight of every transition, 1 without prioritized replay.
+        weight of every transition, 1 without prioritized replay. The batch
+        also holds the log-probabilities `log_prob_act` of the executed actions
+        under the actor, and their log-ratios `log_ratio` = log(π / μ) and
+        ratios `ratio` = π / μ to the behaviour policy μ.
         """
 
         batch = replay_memory.get(
@@ -418,6 +421,9 @@ class Algorithm:
         if self.clip_reward:
             batch["rwd"] = np.clip(batch["rwd"], -1.0, 1.0)
         batch["weights"] = np.broadcast_to(batch.get("weights", 1.0), batch["rwd"].shape)
+        batch["log_prob_act"] = self.actor.log_prob(batch["obs"], batch["act"])
+        batch["log_ratio"] = batch["log_prob_act"] - batch["log_prob"]
+        batch["ratio"] = np.exp(batch["log_ratio"])
         return batch
 
     @staticmethod
@@ -459,10 +465,7 @@ class Algorithm:
         """
         Update the critic, then the actor if it has an update method and the
         critic has more than `critic_warm_up` updates, and return a dictionary
-        of statistics. Before the critic step, the batch gets the
-        log-probabilities `log_prob_act` of the executed actions under the
-        actor, and their log-ratios `log_ratio` = log(π / μ) and ratios
-        `ratio` = π / μ. Before the step on the actor, the statistics include
+        of statistics. Before the step on the actor, the statistics include
         the statistics of the distribution of the actor at the states of the
         batch (see `actor.stats`).
 
@@ -483,9 +486,6 @@ class Algorithm:
             rng_generator = self.rng_generator()
 
         batch = self._sample(replay_memory, rng_generator)
-        batch["log_prob_act"] = self.actor.log_prob(batch["obs"], batch["act"])
-        batch["log_ratio"] = batch["log_prob_act"] - batch["log_prob"]
-        batch["ratio"] = np.exp(batch["log_ratio"])
 
         stats = self._update_critic(batch, replay_memory, rng_generator)
         if self._update_actor is not None and self.critic.n_updates > self.critic_warm_up:
@@ -530,7 +530,7 @@ class Algorithm:
             ).squeeze(-1)
 
             is_next_act_greedy = None
-            if self.lmbda > 0.0 and self.sequence_length > 1:
+            if self.lmbda_critic > 0.0 and self.sequence_length > 1:
                 # Use the main Q, not the target Q
                 is_next_act_greedy = is_act_greedy(q_next[:, :-1], act[:, 1:], axis=-1)
                 trace_cut_frac = (1.0 - is_next_act_greedy).mean()
@@ -542,7 +542,7 @@ class Algorithm:
                 is_next_act_greedy,
                 target_q_next,
                 self.gamma,
-                self.lmbda,
+                self.lmbda_critic,
             )
 
         stats = self.critic.update(
@@ -553,7 +553,7 @@ class Algorithm:
             rng_generator=rng_generator,
         )
 
-        # Update priorities in PER (will skip if no PER)
+        # Update priorities in PER (no-op if no PER)
         replay_memory.post_sampling(
             batch["idx"],
             stats["value_loss"],
@@ -565,11 +565,11 @@ class Algorithm:
     def vtrace_critic(self, batch, replay_memory, rng_generator):
         """
         Store in the batch the V-trace advantages `adv` with trace factor
-        `adv_lmbda` of a V-critic if `adv_lmbda` is not None, then take one
+        `lmbda_actor` of a V-critic if `lmbda_actor` is not None, then take one
         step on the critic toward the V-trace targets (Espeholt et al., 2018)
-        with trace factor `lmbda` of its target network. The importance ratios
-        π / μ of the targets are truncated at `rho_max` for the TD errors and
-        at `c_max` for the traces, and are 1 (no importance sampling) where
+        with trace factor `lmbda_critic` of its target network. The importance
+        ratios π / μ of the targets are truncated at `rho_max` for the TD errors
+        and at `c_max` for the traces, and are 1 (no importance sampling) where
         `rho_max` or `c_max` is None.
 
         The trace factor of the advantages trades the variance of the policy
@@ -617,33 +617,37 @@ class Algorithm:
         baseline = self.critic(obs).squeeze(-1)
         stats = {"baseline_shift": (value - baseline).mean()}
 
-        if self.adv_lmbda is not None:
+        if self.lmbda_actor is not None:
             # The advantage estimates Q(s_t, a_t) under π as r_t + γ v_{t+1}, where the
             # V-trace target v_{t+1} is the off-policy corrected value of s_{t+1}:
             #     A_t = r_t + γ (V_targ(s_{t+1}) + λ (v_{t+1} - V_targ(s_{t+1}))) - V(s_t)
             # V_targ is the target network and V the online critic. The ratio of a_t
             # weights the policy gradient instead.
-            adv_target = target(self.critic, self.adv_lmbda)
+            adv_target = target(self.critic, self.lmbda_actor)
             cut = np.logical_or(batch["term"], batch["trunc"])
             next_correction = np.zeros_like(adv_target)
             next_correction[:, :-1] = (1.0 - cut[:, :-1]) * (adv_target[:, 1:] - value[:, 1:])
             bootstrap_val = next_value * (1.0 - batch["term"])
-            batch["adv"] = batch["rwd"] + self.gamma * (bootstrap_val + self.adv_lmbda * next_correction) - baseline
+            batch["adv"] = (
+                batch["rwd"]
+                + self.gamma * (bootstrap_val + self.lmbda_actor * next_correction)
+                - baseline
+            )
             is_weights = np.exp(batch["log_ratio"] - batch["log_ratio"].max())
             stats |= {
                 "adv_mean": batch["adv"].mean(),
                 "adv_mean_pi": (is_weights * batch["adv"]).sum() / is_weights.sum(),
             }
 
-        targets = target(self.critic, self.lmbda)
+        targets = target(self.critic, self.lmbda_critic)
 
-        # Update priorities in PER (will skip if no PER).
+        # Update priorities in PER (no-op if no PER).
         replay_memory.post_sampling(batch["idx"], np.abs(targets - value), batch["priority_key"])
         stats["explained_var"] = 1.0 - np.var(targets - value) / (np.var(targets) + 1e-8)
 
         stats |= self.critic.update(
             obs,
-            partial(target, lmbda=self.lmbda),
+            partial(target, lmbda=self.lmbda_critic),
             weights=batch["weights"],
             rng_generator=rng_generator,
         )
@@ -654,20 +658,20 @@ class Algorithm:
 
     def retrace_critic(self, batch, replay_memory, rng_generator):
         """
-        Store in the batch the advantages `adv` of a Q-critic if `adv_lmbda` is
-        not None, then take one step on the critic toward the soft Retrace
-        targets (Munos et al., 2016) with trace factor `lmbda` and the entropy
-        bonus α · H(π(·|s)) (see `update`). The importance ratios π / μ of the
-        traces are truncated at `c_max`, and are 1 (no importance sampling)
-        with `c_max` None. The advantage of an executed action
+        Store in the batch the advantages `adv` of a Q-critic if `lmbda_actor`
+        is not None, then take one step on the critic toward the soft Retrace
+        targets (Munos et al., 2016) with trace factor `lmbda_critic` and the
+        entropy bonus α · H(π(·|s)) (see `update`). The importance ratios π / μ
+        of the traces are truncated at `c_max`, and are 1 (no importance
+        sampling) with `c_max` None. The advantage of an executed action
         a is G(s, a) - α' · log π(a|s) - E_π[Q_α(s, a')], with
         α' = α / `actor.entropy_scale` and Q_α(s, a) = Q(s, a) - α' · log π(a|s),
-        where G(s, a) is the Retrace target with trace factor `adv_lmbda`. The
+        where G(s, a) is the Retrace target with trace factor `lmbda_actor`. The
         expectations over the actions of π are computed by
         `actor.expectation`. The statistics include the explained
         variance `explained_var` of the Retrace targets with trace factor
-        `lmbda` by the target network Q‾(s, a) of the executed actions before
-        the step.
+        `lmbda_critic` by the target network Q‾(s, a) of the executed actions
+        before the step.
         """
 
         act = batch["act"]
@@ -701,27 +705,27 @@ class Algorithm:
                 lmbda,
             )
 
-        if self.adv_lmbda is not None:
+        if self.lmbda_actor is not None:
             baseline = self.actor.expectation(
                 batch["obs"],
                 lambda exp_act, log_p: self.critic(batch["obs"], exp_act) - alpha * log_p,
                 rng_generator,
             )
-            batch["adv"] = target(self.critic, self.adv_lmbda) - alpha * batch["log_prob_act"] - baseline
+            batch["adv"] = target(self.critic, self.lmbda_actor) - alpha * batch["log_prob_act"] - baseline
 
-        targets = target(self.critic, self.lmbda)
+        targets = target(self.critic, self.lmbda_critic)
         q_act = self.critic(batch["obs"], act, target=True)
         explained_var = 1.0 - np.var(targets - q_act) / (np.var(targets) + 1e-8)
 
         stats = self.critic.update(
             batch["obs"],
-            partial(target, lmbda=self.lmbda),
+            partial(target, lmbda=self.lmbda_critic),
             act=act,
             weights=batch["weights"],
             rng_generator=rng_generator,
         )
 
-        # Update priorities in PER (will skip if no PER)
+        # Update priorities in PER (no-op if no PER)
         replay_memory.post_sampling(batch["idx"], stats["value_loss"], batch["priority_key"])
 
         return stats | {"explained_var": explained_var}
@@ -739,7 +743,8 @@ class Algorithm:
         prioritized-replay weights times min(ρ‾, π_prox / μ). Weights are zero
         where the clip is active, and ratios are zero there and where A = 0. The
         clip is evaluated on log-ratios. The advantages are stored by
-        vtrace_critic or retrace_critic when `adv_lmbda` is set (see the class).
+        vtrace_critic or retrace_critic when `lmbda_actor` is set (see the
+        class).
 
         Decoupled PPO (Hilton et al., 2022) separates the behaviour policy μ,
         used for importance sampling, from the proximal policy π_prox, used for
@@ -769,7 +774,13 @@ class Algorithm:
         """
 
         obs, act, adv, log_pi_act, log_mu, state_weights = self._flatten(
-            batch, "obs", "act", "adv", "log_prob_act", "log_prob", "weights",
+            batch,
+            "obs",
+            "act",
+            "adv",
+            "log_prob_act",
+            "log_prob",
+            "weights",
         )
         adv = self.normalize_adv(adv)
 

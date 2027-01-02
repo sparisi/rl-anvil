@@ -59,7 +59,7 @@ agent:
     update_critic:  # double_dqn_critic (DQN), vtrace_critic (needs a V-critic), or retrace_critic (needs a Q-critic)
     update_actor:  # clip_actor (PPO), expected_actor (SAC with discrete actions), reparam_actor (SAC with continuous actions), or null (no actor to train)
     gamma: 0.99  # discount factor
-    lmbda: 0.95  # trace factor of the critic targets
+    lmbda_critic: 0.95  # trace factor of the critic targets
     clip_reward:  # if True, reward = np.clip(reward, -1, 1)
     normalize_observation:  # if True, obs = (obs - running_mean) / max(running_std, 1)
     batch_size:  # samples per mini-batch
@@ -75,7 +75,7 @@ agent:
     clip_eps:  # threshold of the PPO clip
     dual_clip:  # upper bound of the ratios of actions with negative advantage, or null
     # ------- clip_actor -------
-    adv_lmbda:  # trace factor of the advantages (null → no advantages)
+    lmbda_actor:  # trace factor of the advantages (null → no advantages)
     # ------- importance sampling -------
     rho_max:  # truncation of the importance ratios (null → ratios are 1, no importance sampling), used by vtrace_critic and clip_actor
     c_max:  # truncation of the importance ratios of the traces (null → ratios are 1, no importance sampling), used by vtrace_critic and retrace_critic

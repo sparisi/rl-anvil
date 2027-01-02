@@ -258,6 +258,10 @@ The former defines value functions and their losses; the latter handles explorat
 which it does by calling the critic.
 Both the actor and the critic use function approximators ([`src/approximator.py`](src/approximator.py)),
 either simple tables (used in the `tabular` branch) or neural networks.
+Both also implement their own `post_step` and `post_update` functions: the former
+is called after every environment step and it is used, for example, to decay
+learning rates or other coefficients; the latter is called after every update
+and it is used, for example, to copy target networks.
 
 This repo implements critics with a generic TD(λ) loss, actors with simple exploration
 strategies, and networks with a few customized modules (see [`src/utils/torch_nn.py`](src/utils/torch_nn.py)).

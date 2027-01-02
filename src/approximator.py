@@ -777,6 +777,18 @@ class PolicyNetwork(DeepNetwork):
         DeepNetwork.__init__(self, *args, **kwargs)
 
     @staticmethod
+    def _output(x, act):
+        """
+        Return the outputs `x` of the network for the discrete actions `act`,
+        or for all the actions if `act` is None.
+        """
+
+        if act is None:
+            return x
+        act = torch.as_tensor(act, device=x.device)
+        return torch.take_along_dim(x, act[..., None], dim=-1).squeeze(-1)
+
+    @staticmethod
     def nll_loss(x, act, log_p, w):
         """
         Return -w · log π(a|s). The network is updated by weighted
@@ -798,7 +810,7 @@ class PolicyNetwork(DeepNetwork):
         al., 2022).
         """
 
-        return -w * torch.take_along_dim(x, act[..., None], dim=-1).squeeze(-1)
+        return -w * PolicyNetwork._output(x, act)
 
     @staticmethod
     def log_sigmoid_loss(x, act, log_p, w):
@@ -809,7 +821,7 @@ class PolicyNetwork(DeepNetwork):
         on the distribution.
         """
 
-        return -w * nn.functional.logsigmoid(torch.take_along_dim(x, act[..., None], dim=-1).squeeze(-1))
+        return -w * nn.functional.logsigmoid(PolicyNetwork._output(x, act))
 
     @staticmethod
     def sigmoid_loss(x, act, log_p, w):
@@ -820,7 +832,7 @@ class PolicyNetwork(DeepNetwork):
         on the distribution.
         """
 
-        return -w * torch.sigmoid(torch.take_along_dim(x, act[..., None], dim=-1).squeeze(-1))
+        return -w * torch.sigmoid(PolicyNetwork._output(x, act))
 
     @staticmethod
     def bce_loss(x, act, log_p, w):
@@ -835,7 +847,7 @@ class PolicyNetwork(DeepNetwork):
         """
 
         return w.abs() * nn.functional.binary_cross_entropy_with_logits(
-            torch.take_along_dim(x, act[..., None], dim=-1).squeeze(-1),
+            PolicyNetwork._output(x, act),
             (w > 0.0).to(x.dtype),
             reduction="none",
         )

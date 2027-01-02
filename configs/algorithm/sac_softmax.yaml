@@ -17,7 +17,7 @@ agent:
     alpha: 0.2
     target_entropy: null
     alpha_lrate: 0.001
-    adv_lmbda: null
+    lmbda_actor: null
   critic:
     id: QNetwork
   actor:
